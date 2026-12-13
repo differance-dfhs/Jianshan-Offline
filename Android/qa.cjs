@@ -1,0 +1,211 @@
+const {chromium}=require("playwright"),fs=require("fs"),assert=require("assert"),path=require("path");
+const out=fs.mkdtempSync(path.join(require('os').tmpdir(),'jianshan-qa-')),pack=out+"/assets";
+require('child_process').execFileSync('unzip',['-q','build/Jianshan.apk','assets/*','-d',out]);
+console.log('Testing packaged assets in',out);
+(async()=>{
+ let b=await chromium.launch({headless:true}),p=await b.newPage({viewport:{width:393,height:818},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+ p.setDefaultTimeout(20000);
+ const errors=[],files={};
+ p.on("pageerror",e=>{console.error(e);errors.push(e.message)});
+ p.on("console",m=>{if(m.type()==="warning")console.warn(m.text().slice(0,160))});
+ try{
+ await p.route("**/*",async route=>{
+ let u=new URL(route.request().url()),key=u.pathname.slice(1);
+ if(u.hostname!=="appassets.androidplatform.net"){errors.push("Attempted external request");return route.abort()}
+ if(key.startsWith("page/"))return route.fulfill({path:pack+"/art/print2.png"});
+ if(key.startsWith('data/'))return route.fulfill({status:files[key.slice(5)]?200:404,body:files[key.slice(5)]||""});
+ let file=pack+'/'+key;
+ if(!fs.existsSync(file))return route.fulfill({status:404});
+ return route.fulfill({path:file})
+ });
+ await p.exposeFunction('port',async(op,raw)=>{
+ let o=JSON.parse(raw);
+ if(op==='write'){files[o.key]=o.value;return ''}
+ if(op==='pick'){if(o.kind==='book')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n'+'南山有云。\n'.repeat(110)+'第二章 暮\n青山苍苍。'});
+ if(o.kind.endsWith('.jpg')){files[o.kind]=fs.readFileSync(pack+'/art/print2.png');return o.kind}}
+ if(op==='get'||op==='search'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
+ return ''
+ });
+ await p.addInitScript(()=>window.ReaderHost={battery:()=>82,theme:()=>{},call:(id,op,raw)=>window.port(op,raw).then(t=>window.receive(id,t,null,false)).catch(e=>window.receive(id,'',e.message,false))});
+ const url="https://appassets.androidplatform.net/index.html";
+ await p.goto(url);const wait=ms=>p.waitForTimeout(ms);
+ const tap=async a=>{await p.locator('[data-a="'+a+'"]:visible').first().tap();await wait(130)};
+ async function snap(n){await p.evaluate(()=>document.fonts.ready);await wait(250);await p.screenshot({path:out+'/'+n+'.png'})}
+ await p.waitForSelector('[data-a="add"]');
+ assert(await p.evaluate(()=>!db.books.length&&!Object.keys(db.days).length&&!Object.keys(db.marks).length));
+ assert(await p.locator(".island button").evaluateAll(items=>items.length===2&&items[0].offsetTop===items[1].offsetTop));
+ await snap("shelf");
+ await tap("nav:2");await snap("empty-stats");await tap("nav:0");
+ await tap("nav:1");assert.equal(await p.locator("#results").innerText(),"");await tap("nav:0");
+ await tap("add");await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);
+ const imported=await p.evaluate(()=>current.id);
+ await p.touchscreen.tap(180,330);await tap("exit");await p.waitForSelector('.rail');
+ assert.equal(await p.locator('nav button').count(),3);
+ await tap("more");await tap("skin");await tap("mode:night");await p.reload();await p.waitForSelector('.rail');
+ assert(await p.evaluate(()=>pref.mode==='night'&&document.body.classList.contains('night')));await snap('shelf-night');
+ await tap("info:"+imported);await snap("shelf-detail-night");await tap("dismiss");
+ await tap("read:"+imported);await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);assert(await p.evaluate(()=>pref.theme===4));await p.touchscreen.tap(180,330);await tap('exit');
+ assert(await p.evaluate(()=>document.body.classList.contains('night')));
+ await tap("more");await tap("skin");await tap("mode:day");assert(await p.evaluate(()=>!document.body.classList.contains('night')));
+ await tap("more");await tap("skin");await tap("mode:system");await p.emulateMedia({colorScheme:"dark"});await wait(250);
+ assert(await p.evaluate(()=>document.body.classList.contains('night')));await p.emulateMedia({colorScheme:"light"});await wait(250);
+ assert(await p.evaluate(()=>!document.body.classList.contains('night')));
+ // Explicit reading choices survive returning to a light shelf and restarting.
+ async function openTestBook(){
+  await tap("read:"+imported);await p.waitForFunction(()=>ready);await wait(300)
+ }
+ await openTestBook();await p.touchscreen.tap(180,330);await tap("night");await tap("exit");
+ assert(await p.evaluate(()=>!document.body.classList.contains("night")));
+ await openTestBook();assert(await p.evaluate(()=>pref.theme===4&&document.body.classList.contains("night")));
+ await p.reload();await p.waitForSelector(".rail");await openTestBook();
+ assert(await p.evaluate(()=>pref.theme===4&&document.body.classList.contains("night")));
+ await p.touchscreen.tap(180,330);await tap("night");await tap("exit");
+ await p.emulateMedia({colorScheme:"dark"});await wait(200);await openTestBook();
+ assert(await p.evaluate(()=>pref.theme===0&&!document.body.classList.contains("night")));
+ await p.touchscreen.tap(180,330);await tap("exit");await tap("more");await tap("skin");await tap("mode:system");
+ await openTestBook();assert(await p.evaluate(()=>pref.theme===4));
+ await p.touchscreen.tap(180,330);await tap("exit");await p.emulateMedia({colorScheme:"light"});await wait(300);
+ console.log("reader day and night persistence passed");
+ await tap("fold");assert.equal(await p.locator(".tile").count(),1);await snap("expanded");await tap("fold");assert.equal(await p.locator(".rail").count(),1);
+ await tap("read:"+imported);await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);await wait(480);
+ await p.evaluate(()=>{$('toast').hidden=true});await snap("reader");
+ let c=await p.evaluate(()=>count);console.log('page count',c);assert(c>1);
+ // Skip the chapter opening and its naturally short final page.
+ const lines=await p.evaluate(()=>{
+ const box=pages.getBoundingClientRect(), rows=Array.from({length:count},()=>new Set());
+ const range=document.createRange();
+ for(const {node} of nodes){
+  range.selectNodeContents(node);
+  for(const r of range.getClientRects()){
+   if(r.width>0)rows[Math.floor((r.left-box.left+1)/stride)].add(Math.round(r.top-box.top))
+  }
+ }
+ return rows.slice(1,-1).map(ys=>[ys.size,Math.min(...ys),Math.max(...ys)])
+});
+ assert(lines.length>1&&lines[0][0]>0);
+ for(const line of lines)assert.deepStrictEqual(line,lines[0],"Uneven body page baselines");
+ const phone=await p.context().newCDPSession(p);
+ async function gesture(type,x){await phone.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x,y:335}]});await wait(30)}
+ await gesture("touchStart",335);await gesture("touchMove",224);await gesture("touchMove",84);await gesture("touchEnd");await wait(400);assert.equal(await p.evaluate(()=>page),1);
+ await p.touchscreen.tap(182,338);await tap("bookmark");await snap('menu');await tap("toc");await snap('toc');await tap("toc:1");await snap("marks");await tap('dismiss');
+ await tap("night");assert.equal(await p.evaluate(()=>pref.theme),4);await tap("night");
+ await tap("settings");await snap("type");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
+ await p.locator('[data-opt="size"]').fill("27");assert.equal(await p.evaluate(()=>pref.size),27);await p.locator('[data-opt="size"]').fill("19");await wait(250);
+ const oldLeading=await p.evaluate(()=>getComputedStyle(pages).lineHeight);
+ await tap('nudge:paragraphGap:1');await wait(120);
+ assert.equal(await p.evaluate(()=>getComputedStyle(pages.querySelector('p')).marginBottom),'1px');
+ await p.locator('[data-opt="paragraphGap"]').fill('28');await wait(180);
+ assert(await p.evaluate(line=>getComputedStyle(pages.querySelector('p')).marginBottom==='28px'&&getComputedStyle(pages).lineHeight===line&&JSON.parse(localStorage.library).prefs.paragraphGap===28,oldLeading));
+ await p.locator('[data-opt="paragraphGap"]').fill('0');await wait(200);
+ await tap("panel:1");await snap("turn"); const rightEdge=async()=>p.locator('.readerPrefs [data-switch]').evaluateAll(items=>items.map(el=>[el.getBoundingClientRect().right,el.getBoundingClientRect().width]));
+ const xy=await rightEdge();assert.equal(xy.length,2);assert.deepEqual(xy[0],xy[1]);await tap("effect:vertical");await p.locator("#bothNext").check();await p.locator("#volume").check();
+ await tap("panel:2");await snap("display");
+ const displayEdges=await rightEdge();
+ assert.equal(displayEdges.length,3);assert(displayEdges.every(e=>e[0]===xy[0][0]&&e[1]===xy[0][1]));
+ assert(await p.evaluate(()=>getComputedStyle(app).display==='none'&&getComputedStyle(dock).display==='none'&&getComputedStyle(menu).display==='none'&&getComputedStyle(sheet).backdropFilter==='none'&&$('wallError').hidden));
+ assert(await p.locator('#extendCutout').isDisabled());
+ const position=await p.evaluate(()=>current.offset);
+ await p.evaluate(()=>{window.barEvents=[];ReaderHost.controls=(keys,hide,expand)=>barEvents.push([hide,expand])});
+ await p.locator('#hideStatus').check();
+ assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[true,true]);
+ assert(await p.locator('#extendCutout').isEnabled());
+ assert(await p.locator('#extendCutout').isChecked());
+ await p.evaluate(()=>readerInsets(0,34,0,0));await wait(230);
+ assert(await p.evaluate(()=>reader.getBoundingClientRect().top===0&&paper.getBoundingClientRect().top>=34));
+ await p.locator('#extendCutout').uncheck();await p.evaluate(()=>readerInsets(0,0,0,0));
+ await p.locator('#extendCutout').check();await wait(220);
+ assert.equal(await p.evaluate(()=>current.offset),position);await tap('dismiss');
+ await p.locator('#menu').tap({position:{x:191,y:318}});await wait(210);
+ const oldPage=await p.evaluate(()=>page);await p.touchscreen.tap(44,350);await wait(330);
+ assert.equal(await p.evaluate(()=>page),oldPage+1);await p.evaluate(()=>volumeTurn(-1));await wait(350);assert.equal(await p.evaluate(()=>page),oldPage);
+ for(let i=0;i<=6;i++)await phone.send("Input.dispatchTouchEvent",{type:i===0?"touchStart":"touchMove",touchPoints:[{x:181,y:420-i*25}]});
+ await phone.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await wait(390);assert.equal(await p.evaluate(()=>page),oldPage+1);
+ await p.evaluate(()=>{pref.turnStyle='curl';turn(-1)});await wait(480);assert.equal(await p.evaluate(()=>page),oldPage);
+ const baseline=await p.locator('#paper').screenshot();
+ const restored=await p.evaluate(async()=>{
+  const original=current.offset;
+  for(let i=0;i<12;i++){
+   turn(i%2?-1:1);
+   if(document.querySelectorAll('#pages').length!==1)return false;
+   await new Promise(r=>setTimeout(r,20))
+  }
+  return current.offset===original
+ });
+ assert(restored);await wait(490);assert.equal(await p.locator('.paperLeaf').count(),0);
+ assert(baseline.equals(await p.locator('#paper').screenshot()));
+ await p.evaluate(()=>{pref.turnStyle='instant';turn(1);turn(-1)});assert.equal(await p.evaluate(()=>page),oldPage);
+ await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
+ await tap("panel:2");await p.locator('#hideStatus').uncheck();
+ assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[false,false]);
+ const swatches=p.locator('.papers button');
+ assert.deepStrictEqual(await swatches.evaluateAll(items=>items.map(b=>b.getAttribute('aria-label'))),['明亮','书纸','雾灰','浅青','夜间']);
+ for(const i of [1,2,3,4,0]){
+  await tap('theme:'+i);
+  assert.equal(await swatches.nth(i).getAttribute('aria-pressed'),'true');
+  assert(await p.evaluate(()=>reader.style.backgroundImage==='none'));
+ }
+ await tap("wall");await wait(300);
+ assert(await p.evaluate(()=>pref.wall&&reader.style.backgroundImage.includes('paper')));await snap('wall');
+ await tap("wallToggle");await tap("panel:0");await tap("fonts");await snap("fonts");await tap("font:1");await wait(480);
+ assert(await p.evaluate(()=>pref.font===1&&document.fonts.check("19px Song")));
+ await p.touchscreen.tap(185,335);await tap("toc");await p.locator('#sheet [data-a="jump:1"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),1);
+ await p.touchscreen.tap(190,330);await tap("toc");await tap("toc:1");await p.locator('[data-a^="jump:0:"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),0);
+ await p.touchscreen.tap(190,330);await tap("exit");
+ await tap("nav:2");await snap("stats");await tap("nav:0");
+ await tap("nav:1");await p.locator("#query").fill("长卷");await tap("go");await wait(500);
+ assert(await p.evaluate(id=>localBooks.length===1&&localBooks[0].id===id,imported));
+ await p.reload();await p.waitForSelector('.rail');
+ assert(await p.evaluate(id=>db.books.length===1&&db.marks[id].length===1&&Object.keys(db.days).length>0,imported));
+ await p.reload();await p.waitForSelector('.rail');
+ const sample={id:imported};
+ await tap("info:"+sample.id);
+ await p.evaluate(()=>{const prev=host;host=async(op,o)=>{if(op==='pick')window.selectedFormat=o.format;return prev(op,o)}});
+ await tap("coverOptions:"+sample.id);await tap("photo:"+sample.id);await p.waitForSelector('#preview img');
+ assert.equal(await p.evaluate(()=>window.selectedFormat),'album');
+ await tap('dismiss');await p.reload();await p.waitForSelector('.rail');
+ console.log('Album cover passed');
+ await tap('nav:4');await tap('awardGroup');await p.fill('#awardName','仙侠榜');await p.selectOption('#awardLimit','10');await tap('saveGroup:');
+ assert.equal(await p.locator('.prizeCard').count(),10);
+ await tap('awardSlot:1');await tap('pickPrize:0');await p.fill('#awardCitation','山川辽阔，文字有光。');await tap('savePrize');
+ await p.evaluate(()=>{db.days[dateID(new Date())].past={title:'远山',author:'作者',art:2,ms:100};persist()});
+ await tap("awardSlot:2");await tap("prizeScope:1");await p.fill("#prizeQuery","远山");await tap("pickPrize:0");
+ await p.fill('#awardCitation','另一段颁奖词');await tap("savePrize");
+ await tap("movePrize:2");await tap("swapPrize:2:3");await snap('prizes');
+ await p.reload();await p.waitForSelector('.rail');await tap('nav:4');await tap('awardTab:1');
+ assert(await p.evaluate(()=>chosenGroup().entries[3]?.citation==='另一段颁奖词'&&chosenGroup().entries[1]?.citation==='山川辽阔，文字有光。'&&chosenGroup().limit===10));
+ await tap('awardSlot:2');await tap('prizeScope:1');assert(await p.locator('#prizeList .rowbook').count()>0);await tap('dismiss');
+ await tap('nav:0');assert.equal(await p.locator('.honorTeaser').count(),1);
+ await p.evaluate(()=>readerInsets(0,40,0,0));
+ await wait(350);
+ assert(await p.evaluate(()=>{
+  const c=document.querySelector('.caption'),rank=c.querySelector('.honorRank'),quote=c.querySelector('.honorQuote');
+  return c.querySelector('.readRing')&&!c.querySelector('.sub')&&/^“.*山川辽阔.*”$/.test(quote.textContent)
+    &&quote.getBoundingClientRect().top>rank.getBoundingClientRect().bottom
+    &&document.querySelector('.top').getBoundingClientRect().top>=40
+    &&document.querySelector('.bottomFold').getBoundingClientRect().bottom<=document.querySelector('nav').getBoundingClientRect().top
+ }));
+ await snap('awarded-book');await p.evaluate(()=>readerInsets(0,0,0,0));await p.locator('.honorTeaser').tap();assert((await p.locator('.honorDetail').innerText()).includes('山川辽阔'));await tap('dismiss');
+ await tap('nav:2');assert.equal(await p.locator('#heatGrid button').count(),365);
+ await p.locator('#heatGrid button').last().tap();assert(await p.evaluate(()=>dayFilter===dateID(new Date())));await snap('heat-day');
+ await tap('nav:4');await tap('awardGroup:edit');await tap('deleteGroup');await tap('confirmGroup');
+ assert.equal(await p.locator('.prizeCard').count(),3);await tap('nav:0');
+ console.log('Awards: shelf, history, citation, move, persistence, delete passed');
+ await p.evaluate(()=>{
+  db.history=['old'];db.books.push({kind:'net',id:'legacy',title:'old',entry:{title:'hidden'}});
+  persist()
+ });
+ await p.reload();await p.waitForSelector('.rail');
+ assert(await p.evaluate(id=>db.books.length===1&&db.books[0].id===id&&!db.history&&db.marks[id].length===1,imported));
+ await p.evaluate(async()=>{
+  const b={id:'sample',title:'图册',kind:'local',fixed:true};
+  await save(linkFile(b,'toc.json'),JSON.stringify([{title:'第 1 页'},{title:'第 2 页'}]));
+  await openBook(b)
+ });
+ await p.waitForSelector('.fixedPage');await p.evaluate(()=>turn(1));
+ await p.waitForFunction(()=>ready&&index===1);
+ assert(await p.evaluate(()=>current.progress===1&&current.chapter===1));
+ await p.evaluate(()=>exitBook());await p.reload();await p.waitForSelector('.rail');
+ await p.evaluate(()=>openBook(db.books[0]));await p.waitForFunction(()=>ready&&index===1);
+ assert.equal(errors.length,0);console.log("PASS local migration and fixed page restore");
+ }finally{await b.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

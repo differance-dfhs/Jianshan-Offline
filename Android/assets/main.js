@@ -1,0 +1,258 @@
+'use strict';
+let folded=true,hero=0,week=0,dayFilter='',localBooks=[],suppress=0,press;
+const tabs=[['书架','shelf',0],['统计','stats',2],['奖项','trophy',4]];
+const norm=t=>String(t||'').normalize('NFKC').toLowerCase().replace(/[（(【\[](?:完结|精校版|连载中|完整版|完本)[)）】\]]$/,'').replace(/[\s《》「」【】\[\]，。·！：、,.!?:\-_\(\)]+/g,'');
+function navigate(n){
+ n=+n;
+ if(n===0&&tab!==0)folded=true;
+ app.classList.remove('collapsed');document.body.classList.remove('onShelf','awards');tab=n;
+ if(!current&&(n!==0||!db.books.length))ReaderHost.theme(isDark()?'#11191e':'#ffffff',isDark());
+ dock.hidden=n===1;
+ dock.innerHTML=dock.hidden?'':tabs.map(([t,i,k])=>btn('nav:'+k,ic(i)+t,k===tab?'on':'')).join('');
+ [shelf,find,statistics,null,awards][tab]();scrollTo(0,0)
+}
+actions.nav=n=>{closeSheet();navigate(n)};
+swipe(dock,d=>navigate(tabs[clamp(tabs.findIndex(t=>t[2]===tab)+(d>0?1:-1),0,tabs.length-1)][2]));
+const schemeQuery=matchMedia('(prefers-color-scheme: dark)');
+function isDark(){
+ return pref.mode==='night'||(pref.mode!=='day'&&(ReaderHost.systemDark?.()??schemeQuery.matches))
+}
+// Paint a continuous color across the WebView and any exposed window behind the cutout.
+function shelfTint(aura){
+ const style=document.body.style;
+ if(aura)style.setProperty('--aura',aura);
+ const color=style.getPropertyValue('--aura')||'#509e9c',dark=isDark();
+ const rgb=color[0]==='#'?color.slice(1).match(/../g).map(s=>parseInt(s,16)):color.match(/[0-9]+/g).map(Number);
+ const base=dark?[11,21,29]:[255,255,255],weight=dark ? .20 : .32;
+ const sky='#'+base.map((v,i)=>Math.round(v+(rgb[i]-v)*weight).toString(16).padStart(2,'0')).join('');
+ style.setProperty('--sky',sky);
+ if(ReaderHost.shelfTheme)ReaderHost.shelfTheme(sky,dark);
+ else ReaderHost.theme(sky,dark)
+}
+function appTheme(){
+ const dark=isDark();
+ if(pref.theme!==4)pref.dayPaper=pref.theme;
+ // The shelf follows the app. Only the reader uses a manual night/day choice.
+ pref.theme=(pref.readerNight??dark)?4:(pref.dayPaper||0);
+ if(current){appearance();if(!menu.hidden)showMenu(true);return}
+ document.body.classList.toggle('night',dark);
+ if(document.body.classList.contains('onShelf'))shelfTint();
+ else ReaderHost.theme(dark?'#11191e':'#ffffff',dark)
+}
+function systemChanged(){if(!pref.mode||pref.mode==='system')appTheme()}
+schemeQuery.addEventListener?.('change',systemChanged);
+const modes={system:'跟随系统',day:'日间',night:'夜间'};
+actions.more=()=>popup('more','书架设置',row('skin','外观','moon','<small>'+modes[pref.mode||'system']+'</small>'+ic('next'))+row('layout',db.list?'切换为网格':'切换为列表',db.list?'grid':'list'));
+actions.skin=()=>popup('skin','外观',Object.entries(modes).map(([key,title])=>row('mode:'+key,title,key==='night'?'moon':key==='day'?'sun':'clock',(pref.mode||'system')===key?ic('check'):'<span></span>')).join(''));
+actions.mode=mode=>{pref.mode=mode;delete pref.readerNight;appTheme();persist();closeSheet()};
+const progress=b=>b.progress?'已读 '+Math.floor(b.progress*100)+'%':'未读';
+function shelf(){
+ app.classList.remove('collapsed');app.ontouchstart=app.ontouchmove=app.ontouchend=app.ontouchcancel=null;
+ const a=db.books;hero=clamp(hero,0,Math.max(0,a.length-1));
+ app.innerHTML=topbar('书架',ico('nav:1','search','搜索书架')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':empty('书架还是空的')+btn('add','导入本地书籍','primary wide')+ '<p class="sub" style="text-align:center;margin-top:12px">支持 EPUB、PDF、TXT、DOCX 等</p>');
+ if(!a.length)return;
+ const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
+ app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
+ (db.list?a.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+a.map(b=>btn('read:'+b.id,cover(b)+awardBadge(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
+ document.body.classList.add('onShelf');shelfTint();
+ app.classList.toggle('collapsed',folded);
+ if(folded){heroView();wireRail()}
+ else {
+  let start;
+  app.ontouchstart=e=>{start=tab===0&&scrollY<=1&&e.touches.length===1?e.touches[0]:null};
+  app.ontouchmove=e=>{
+   if(!start)return;
+   const dy=e.touches[0].clientY-start.clientY,dx=Math.abs(e.touches[0].clientX-start.clientX);
+   if(dy< -8 || scrollY>1){start=null;return}
+   if(dy>5&&dy>dx*1.12&&e.cancelable)e.preventDefault();
+   if(dy>48&&dy>dx*1.12){start=null;clearTimeout(press);actions.fold()}
+  };
+  app.ontouchend=app.ontouchcancel=()=>{start=null}
+ }
+}
+actions.fold=()=>{folded=!folded;shelf();scrollTo(0,0)};
+const railBooks=()=>db.books;
+const colors=new Map();
+function pigment(data){
+ const bins=Array.from({length:24},()=>[0,0,0,0]);
+ for(let i=0;i<data.length;i+=4){
+  const r=data[i],g=data[i+1],b=data[i+2],hi=Math.max(r,g,b),c=hi-Math.min(r,g,b);
+  if(data[i+3]<=185||hi<=36||c<=15)continue;
+  const hue=hi===r?(g-b)/c:hi===g?2+(b-r)/c:4+(r-g)/c;
+  const bin=bins[Math.round(hue*4+24)%24];bin[0]+=r*c;bin[1]+=g*c;bin[2]+=b*c;bin[3]+=c
+ }
+ const best=bins.map((bin,i)=>bin.map((v,j)=>v+.45*(bins[(i+23)%24][j]+bins[(i+1)%24][j]))).sort((a,b)=>b[3]-a[3])[0];
+ if(best[3]<240)return null;
+ const rgb=best.slice(0,3).map(v=>v/best[3]),lo=Math.min(...rgb),range=Math.max(35,Math.max(...rgb)-lo);
+ return 'rgb('+rgb.map(v=>Math.round(90+130*(v-lo)/range)).join(',')+')'
+}
+const pigmentJobs=new Map();
+function prepareColor(b){
+ const key=b.photo||b.autoPhoto;
+ const fallback=['#749aaa','#267597','#ce9146','#c36151','#7a9abc','#d98e49','#509e9c','#e45b41','#ea7ca2','#537ad4'][b.art||1];
+ if(!key)return Promise.resolve(fallback);
+ if(colors.has(key))return Promise.resolve(colors.get(key));
+ if(!pigmentJobs.has(key)){
+  const img=new Image();img.decoding='async';img.src=localImg(key);
+  const job=img.decode().then(()=>{
+   const canvas=document.createElement('canvas');canvas.width=canvas.height=36;
+   const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,36,36);
+   const color=pigment(ctx.getImageData(0,0,36,36).data)||fallback;
+   if(colors.size>=128)colors.delete(colors.keys().next().value);
+   colors.set(key,color);return color
+  }).catch(()=>fallback).finally(()=>pigmentJobs.delete(key));
+  pigmentJobs.set(key,job)
+ }
+ return pigmentJobs.get(key)
+}
+function positionBooks(rail,fraction,animate){
+ for(const tile of rail.children){
+  const x=+tile.dataset.slot+fraction,f=Math.min(1,Math.abs(x));
+  const tilt=clamp(x,-1,1)*-24;
+  tile.style.transition=animate?'transform 245ms cubic-bezier(.22,.75,.24,1),opacity 210ms':'none';
+  tile.style.zIndex=String(100-Math.round(Math.abs(x)*30));
+  tile.style.opacity=String(1-.28*f);
+  tile.style.transform='translate3d(calc(-50% + '+x+' * (var(--width) + 12px)),calc(-50% + '+(6*f)+'px),0) scale('+(1-.2*f)+') rotateY('+tilt+'deg)'
+ }
+}
+function heroView(direction=0){
+ const a=railBooks();hero=clamp(hero,0,a.length-1);
+ const b=a[hero],slot=d=>a[(hero+d+a.length)%a.length];
+ const root=$('recent');
+ if(!direction)root.innerHTML='<div class="rail"></div><div class="caption"></div>';
+ const rail=root.firstElementChild;
+ // Preserve four of five composited covers, recycling only the one beyond the edge.
+ for(const tile of [...rail.children]){
+  const d=+tile.dataset.slot-direction;
+  if(Math.abs(d)>2)tile.remove();
+  else{tile.dataset.slot=d;tile.dataset.a=d?'rail:'+d:'read:'+b.id}
+ }
+ for(const d of a.length>1?[0,1,-1,2,-2]:[0]){
+  const item=slot(d);
+  if(!rail.querySelector('[data-slot="'+d+'"]')){
+   rail.insertAdjacentHTML('beforeend',btn(d?'rail:'+d:'read:'+b.id,cover(item),'volume',item.title));
+   rail.lastElementChild.dataset.slot=d
+  }
+  const key=item.photo||item.autoPhoto;
+  prepareColor(item).then(color=>{
+   if(!d&&!current&&root.isConnected&&tab===0&&db.books[hero]===item&&(item.photo||item.autoPhoto)===key)
+    shelfTint(color)
+  })
+ }
+ positionBooks(rail,0,!!direction);
+ const teaser=awardTeaser(b);
+ const percent=clamp((Number(b.progress)||0)*100,0,100);
+ root.classList.toggle('withAwards',db.awards?.some(g=>Object.keys(g.entries).length)??false);
+ root.lastElementChild.innerHTML=`<div class="heroTitle"><h2 class="cut">${esc(b.title)}</h2>
+ <svg class="readRing" viewBox="0 0 20 20" role="img" aria-label="已读 ${Math.floor(percent)}%"><circle cx="10" cy="10" r="8" opacity=".16"/><circle cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="${percent} 100" transform="rotate(-90 10 10)"/></svg></div>${teaser}
+ <div class="flex">${btn('read:'+b.id,ic('book')+(b.progress?'继续阅读':'开始阅读'),'glass pill')}${ico('info:'+b.id,'more','书籍管理','glass')}</div>
+ <div class="dots">${a.length>9?(hero+1)+' / '+a.length:a.map((_,i)=>'<i class="'+(hero===i?'active':'')+'"></i>').join('')}</div>`
+}
+actions.rail=d=>{const n=railBooks().length;if(n<2)return;const step=Math.sign(+d);hero=(hero+step+n)%n;heroView(step)};
+function wireRail(){
+ const el=app,rail=el.querySelector('.rail');let start,step=1,frame=0,fraction=0;
+ el.ontouchstart=e=>{
+  start=tab===0&&folded&&e.touches.length===1?e.touches[0]:null;
+  if(start)step=rail.firstElementChild.offsetWidth+12
+ };
+ el.ontouchmove=e=>{
+  if(!start)return;const p=e.touches[0],dx=p.clientX-start.clientX;
+  const dy=p.clientY-start.clientY;
+  if(dy< -38&&-dy>Math.abs(dx)*1.12){if(e.cancelable)e.preventDefault();start=null;cancelAnimationFrame(frame);actions.fold();return}
+  if(e.target.closest('.rail')&&Math.abs(dx)>Math.abs(dy)&&db.books.length>1){
+   fraction=clamp(dx/step,-1,1);
+   if(!frame)frame=requestAnimationFrame(()=>{frame=0;positionBooks(rail,fraction,false)})
+  }
+ };
+ function finish(e){
+  if(!start)return;
+  const p=e.changedTouches[0],dx=p.clientX-start.clientX,dy=p.clientY-start.clientY;
+  start=null;cancelAnimationFrame(frame);frame=0;
+  if(e.type==='touchend'&&dy< -38&&-dy>Math.abs(dx)*1.12){if(e.cancelable)e.preventDefault();actions.fold();return}
+  if(e.type==='touchend'&&e.target.closest('.rail')&&Math.abs(dx)>36&&Math.abs(dx)>Math.abs(dy)){
+    if(e.cancelable)e.preventDefault();
+    actions.rail(dx<0?1:-1);
+  }else positionBooks(rail,0,true)
+ }
+ el.ontouchend=el.ontouchcancel=finish
+}
+app.addEventListener('pointerdown',e=>{let el=e.target.closest('.tile');if(el)press=setTimeout(()=>{suppress=Date.now()+600;info(el.dataset.a.split(':')[1])},520)});
+for(let ev of ['pointerup','pointercancel','pointermove'])app.addEventListener(ev,()=>clearTimeout(press));
+app.oncontextmenu=e=>e.preventDefault();
+actions.layout=()=>{closeSheet();folded=false;db.list=!db.list;persist();shelf()};
+
+function find(){
+ app.innerHTML=topbar('搜索书架',ico('nav:0','close','关闭'))+'<div class="flex"><input type="search" id="query" placeholder="书名或作者">'+btn('go','搜索','pill glass')+'</div><div id="results"></div>';
+ $('query').oninput=actions.go;$('query').focus()
+}
+actions.go=()=>{
+ const q=norm($('query').value);
+ localBooks=db.books.filter(b=>norm(b.title+b.author).includes(q));
+ $('results').innerHTML=localBooks.map(b=>bookRow(b,'read:'+b.id,progress(b))).join('')||empty('没有匹配的本地书籍')
+};
+actions.add=async()=>{
+ const f=JSON.parse(await host('pick',{kind:'book'}));
+ try{
+  const result=f.fixed?f:parseBook(f);
+  const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',fixed:!!f.fixed};
+  await save(linkFile(b,'toc.json'),JSON.stringify(result.chapters));
+  db.books.unshift(b);persist();closeSheet();hero=0;navigate(0);openBook(b)
+ }catch(e){if(f.fixed)await host('discard',{key:f.id});throw e}
+};
+function bookPage(key,b,content,actionsHTML){
+ const heading=esc(b.title),by=esc(b.author);
+ const body='<div class="bookScroll"><div class="landscape"><div id="preview">'+cover(b)+'</div></div>'+
+ '<h2>'+heading+'</h2><p id="byline">'+by+'</p><div class="bookContent">'+content+'</div></div>';
+ dialog=key;meter();$('toast').hidden=true;
+ sheet.className='bookPage';sheet.innerHTML=body+'<div class="bookActions">'+actionsHTML+'</div>'+ico('dismiss','close','关闭详情','glass closePage');
+ overlay.hidden=false;document.body.style.overflow='hidden';sheet.scrollTop=0
+}
+const bookButton=(id,label,icon,primary=false)=>btn(id,ic(icon)+label,primary?'primary':'glass pill');
+function savedPage(b,reading){
+ let body='<div class="flex space meta"><span>'+ic('book')+progress(b)+'</span><span>'+ic('mark')+(db.marks[b.id]?.length||0)+' 个书签</span></div>';
+ body+=awardDetails(b);
+ if(!reading)body+=row('remove:'+b.id,'移出书架','bin');
+ const left=bookButton('coverOptions:'+b.id,'更换封面','image');
+ const right=reading?bookButton('dismiss','返回阅读','book',true):bookButton('read:'+b.id,b.progress?'继续阅读':'开始阅读','book',true);
+ bookPage(reading?'bookDetails':'info',b,body,left+right);
+ sheet.dataset.id=b.id
+}
+actions.coverOptions=id=>popup('cover','更换封面',
+ row('photo:'+id,'从相册选取','image')+
+ row('photo:'+id+':file','从文件中选取','file')+(bookBy(id).photo?row('restore:'+id,'恢复原封面'):''));
+function info(id){const b=bookBy(id);if(b)savedPage(b,false)}
+actions.info=info;
+function applyCover(b,key){
+ if(key)b.photo=key;else delete b.photo;
+ persist();closeSheet();
+ if(!current)navigate(0);
+ savedPage(b,!!current);toast(key?'封面已更新':'已恢复原封面')
+}
+actions.photo=async(id,format='album')=>{
+ const b=bookBy(id),button=sheet.querySelector('[data-a^="photo:"]');
+ const key=await host('pick',{kind:'book'+uid()+'.jpg',format});
+ if(key&&button?.isConnected&&dialog==='cover'&&b===bookBy(id))applyCover(b,key)
+};
+actions.restore=id=>applyCover(bookBy(id),null);
+actions.remove=id=>popup('remove','移出书架？','<p class="sub">移出《'+esc(bookBy(id).title)+'》并清除进度和书签，保留阅读统计。</p><div class="actions">'+btn('dismiss','取消','secondary')+btn('drop:'+id,'移出','primary')+'</div>');
+actions.drop=id=>{host('discard',{key:id}).catch(handle);db.books=db.books.filter(b=>b.id!==id);delete db.marks[id];persist();closeSheet();navigate(0)};
+const dateID=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
+function duration(ms){let min=Math.floor(ms/60000);return min>59?Math.floor(min/60)+' 小时 '+min%60+' 分钟':min?min+' 分钟':Math.floor(ms/1000)+' 秒'}
+function statistics(){
+ const lastScroll=$('heatGrid')?.scrollLeft;
+ let t=new Date();t.setHours(12,0,0,0);t.setDate(t.getDate()-(t.getDay()+6)%7+week*7);
+ const all=Object.values(db.days),sum=d=>Object.values(d||{}).reduce((a,v)=>a+v.ms,0);
+ let days=Array.from({length:7},(_,i)=>{let x=new Date(t);x.setDate(x.getDate()+i);let id=dateID(x);return {id,date:x.getDate(),label:x.getMonth()+1+'月'+x.getDate()+'日',ms:sum(db.days[id])}});
+ let max=Math.max(...days.map(d=>d.ms),1),books={},time=0;
+ for(let d of days.filter(d=>!dayFilter||d.id===dayFilter)){time+=d.ms;for(let [id,item] of Object.entries(db.days[d.id]||{})){if(!books[id])books[id]={...item,ms:0};books[id].ms+=item.ms}}
+ let period=dayFilter?days.find(x=>x.id===dayFilter)?.label||dayFilter:week===0?'本周':days[0].label+' 至 '+days[6].label;
+ app.innerHTML=topbar('阅读统计',btn('week:0','本周','chip'))+`<div class="block" id="chart"><div class="flex space">${ico('week:-1','back','上一周')}<b>${period}</b>${week<0?ico('week:1','next','下一周'):'<span style="width:44px"></span>'}</div><div class="numbers">${duration(time)}</div><small>读过 ${Object.keys(books).length} 本书</small><div class="chart">${days.map((d,i)=>btn('day:'+d.id,`<span>${d.ms>=60000?Math.floor(d.ms/60000)+'分':d.ms?Math.floor(d.ms/1000)+'秒':''}</span><i style="height:${104*d.ms/max}px"></i>${'一二三四五六日'[i]}`,' '+(d.id===(dayFilter||dateID(new Date()))?'on':''))).join('')}</div></div><div class="block flex space"><div><small>累计阅读</small><h2>${duration(all.reduce((a,d)=>a+sum(d),0))}</h2></div><div><small>阅读天数</small><h2>${all.length} 天</h2></div></div>`+heatmap(sum)+section('读过的书')+
+ (Object.entries(books).sort((a,b)=>b[1].ms-a[1].ms).map(([k,v])=>bookRow(bookBy(k)||v,'read:'+k,duration(v.ms))).join('')||empty('翻开一本书，开始记录阅读时光'));
+ const grid=$('heatGrid');grid.scrollLeft=lastScroll??grid.scrollWidth;
+ swipe($('chart'),d=>actions.week(d))
+}
+actions.week=d=>{week=+d?Math.min(0,week+Number(d)):0;dayFilter='';statistics()};
+actions.day=d=>{dayFilter=dayFilter===d?'':d;statistics()};
+function readingDetail(){if(current)savedPage(current,true)}
+actions.bookDetails=readingDetail;
+appTheme(); installFonts(); navigate(0)

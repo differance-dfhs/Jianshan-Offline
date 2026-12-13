@@ -1,0 +1,74 @@
+<p align="center"><img src="Reader/Assets.xcassets/AppIcon.appiconset/Icon.png" width="90" alt="见山"></p>
+
+# 见山 · Jianshan
+
+一款为 iPhone 和 Android 手机设计的本地阅读器。翻开一本书，左右滑动翻页，轻点中央调出阅读菜单。书架、进度、书签和阅读统计保存在本机，无需注册。
+
+<p align="center">
+  <img src="docs/shelf.png" width="31%" alt="首次打开的空书架">
+  <img src="docs/empty-stats.png" width="31%" alt="首次打开的阅读统计">
+  <img src="docs/display.png" width="31%" alt="阅读背景与显示选项">
+</p>
+
+上图为 Android 版在手机尺寸浏览器中的界面预览。
+
+## 开始阅读
+
+- 首次打开书架为空。在书架右上角点加号，选择保存在设备上的文件。放大镜只查找本地书名和作者。
+- 书架左右滑动切换封面，上滑展开全部藏书，列表到顶后下滑收起。底部有书架、统计和奖项。
+- 阅读设置分为排版、翻页和显示。支持导入字体、调整字号、行距、段距与字距、隐藏状态栏、两侧轻点均翻下一页，并可选择无动画、平滑、仿真或上下滑动。开启 iPhone 音量键翻页后，系统音量会同步变化，在音量上下限继续按同方向键无法触发翻页。
+- 阅读背景仅预置明亮、书纸、雾灰、浅青和夜间五种纯色，可横向滑动选择，也可导入本地图片。JSON 文件需内嵌 Base64 图片数据，例如 `{"image":"data:image/jpeg;base64,…"}`。请将省略号替换为完整的图片编码。
+- 在统计页查看每天及每本书的阅读时间。左右滑动近一年的阅读热力图，点选日期查看当天记录。计时会在应用进入后台或长时间无翻页时暂停。
+- 奖项支持自定义分组，每组最多十名。可从书架或阅读记录选书，填写颁奖词和理由。前三名按金、银、铜展示。
+- 可从相册或文件更换封面。
+- 书架与进度不会在两个平台之间自动同步。卸载前请自行保留原文件。
+
+## 本地文件
+
+| 类别 | 扩展名 | 阅读方式 |
+| --- | --- | --- |
+| 电子书 | EPUB、FB2、FBZ | EPUB 按书内顺序读取文本章节。FBZ 读取压缩包中的 FB2 |
+| 旧式电子书 | MOBI、AZW、AZW3、PRC、PDB | 仅尝试提取无加密的原始或 PalmDOC 压缩正文，不支持 HUFF/CDIC、复杂 KF8 或 DRM |
+| 原页及图册 | PDF、CBZ、JPG、JPEG、PNG、WebP、BMP、GIF | 按页显示，支持扫描版 PDF。图册按文件名自然排序。动图仅显示静态画面。固定页面不随字号重排 |
+| 文档、表格和演示稿 | DOCX、DOCM、DOTX、XLSX、XLSM、PPTX、PPTM、PPSX、ODT、ODS、ODP、OTT、FODT、FODS、FODP | 提取可读文字，表格和幻灯片不还原版式。不执行宏。旧 DOC、XLS、PPT 请先另存为新格式或 PDF |
+| 文本与标记 | TXT、TEXT、MD、MARKDOWN、MDOWN、MKD、RST、ORG、ASCIIDOC、ADOC、TEX、LOG、CSV、TSV、RTF | 文本按行阅读，Markdown 标题可分章。RTF 仅解析基本文字，不编译排版指令 |
+| 网页与大纲 | HTML、HTM、XHTML、XHT、SHTML、XML、OPML | 仅提取本地文字，不加载外链、不运行脚本 |
+| 字幕与歌词 | SRT、VTT、LRC、ASS、SSA | 按文本阅读，不播放或同步媒体 |
+| 压缩包 | ZIP | 支持常见的文本、网页、FB2 合集和纯图片包 |
+
+请使用未加密的文件。单个文本文件和压缩文档解压后的文本合计上限均为 16 MB，PDF 和压缩文件最大 150 MB，单张图片最大 24 MB。图片型 EPUB、复杂排版、特殊编码或损坏的文件可能无法转换，建议先导出为 PDF。
+
+## 离线与升级
+
+本版本只使用本地文件。Android 不声明任何权限，WebView 使用应用内虚拟地址读取随包资源和私有文件，禁止外网加载。iOS 不包含联网请求模块，不请求本地网络访问。系统文件选择器可能展示云端文件，请先将所需文件保存到设备。
+
+从旧版升级时，应用会移除原有的外部目录配置和相关搜索记录，书架只保留从本地导入的书。请在升级前备份需要保留的内容。阅读统计和已保存的奖项仍保留在本机。
+
+## 构建
+
+### iOS
+
+iOS 仅提供工程源码，最低支持 iOS 17，开发环境为 Xcode 26 或更新版本。
+
+### Android
+
+支持 Android 8.0 及以上，请保持 Android System WebView 更新。界面由本地 HTML、CSS 和 JavaScript 渲染，Java 层处理本地文件、PDF 渲染与系统交互。
+
+构建需要 macOS 或 Linux、JDK 17 或更新版本、Android SDK Platform 35、Build Tools 35.0.0、OpenSSL 和 zip。将 `ANDROID_HOME` 指向 SDK 目录。在仓库根目录运行
+
+```sh
+bash Android/build.sh
+```
+
+输出为 `Android/build/Jianshan.apk`。首次构建会在仓库外的 `~/.android/jianshan-open` 生成本地开发签名。请保管好该目录，勿将密钥或密码提交到版本库。可用 `BUILD_TOOLS` 指定其他兼容版工具目录。
+
+## 检查
+
+- 运行 `node Tools/test-imports.cjs`，用临时生成的数据检查共享文本解析器。
+- 在仓库根目录运行 `node Tools/check-public.cjs` 检查权限声明、网络接口、预置内容和跟踪文件。支持 Node.js 18.17 及以上。
+- 运行 `node Tools/check-public.cjs Android/build/Jianshan.apk` 可额外检查 APK 内的资源清单及每个资源与源码是否一致。
+- 构建 APK 后，如已安装 Playwright、Chromium 与 unzip，进入 `Android` 运行 `node qa.cjs`。测试从 APK 解包界面和数据，模拟系统接口并阻止外部请求。实际设备上的文件选择及系统交互仍需真机验证。
+
+## 许可
+
+原创代码和自绘图形采用 [MIT 许可](LICENSE)。字库和图形说明见[内容来源与第三方许可](NOTICE.md)。
