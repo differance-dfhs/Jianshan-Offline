@@ -22,13 +22,21 @@ struct Reader:View {
     @State private var index:Int
     @State private var anchor:Int
     @Environment(\.scenePhase) private var scenePhase
-    @State private var bodyText = ""
-    @State private var fixedImage:CGImage?
-    private var fixed:Bool { book.fixed == true }
-    private var ready:Bool { fixed ? fixedImage != nil : pages != nil }
-    @State private var pages:Typesetter?
-    @State private var page = 0
-    @State private var version = 0
+    @State private var leaves=[Int:PreparedLeaf]()
+    @State private var failed=Set<Int>()
+    @State private var layoutKey:PageLayout?
+    @State private var request=0
+    @State private var page=0
+    private var pages:Typesetter? {leaves[index]?.layout}
+    private var fixedImage:CGImage? {leaves[index]?.image}
+    private var fixed:Bool {book.fixed == true}
+    private var ready:Bool {leaves[index] != nil}
+    #if os(iOS)
+    @State private var scrollHandle=ScrollHandle()
+    private var rolling:Bool {turnStyle == .vertical}
+    #else
+    private var rolling:Bool {false}
+    #endif
     @Namespace private var glass
     @State private var lift:CGFloat = 0
     @State private var retry = 0
@@ -73,11 +81,11 @@ struct Reader:View {
                 .task { await wallpaper.restore() }
             paperView
             // Never mount the full-page gesture surface behind interactive controls.
-            if ready && !controls && panel == nil && error == nil {
+            if ready && !rolling && !controls && panel == nil && error == nil {
                 touchView.transition(.identity)
             }
             if !hasRead && !controls && ready {
-                note(turnStyle == .vertical ? "上下滑动翻页，轻点中间打开菜单":"左右滑动翻页，上滑打开菜单")
+                note(turnStyle == .vertical ? "上下连续滚动，轻点中间打开菜单":"左右滑动翻页，上滑打开菜单")
                     .task { try? await Task.sleep(for:.seconds(3)); if !Task.isCancelled { hasRead = true } }
             }
             if !hint.isEmpty {
@@ -94,8 +102,7 @@ struct Reader:View {
         #endif
         .modifier(ReadingMeter(book:book,visible:ready && !controls && panel == nil && error == nil,event:index*100000+page))
         .preferredColorScheme(style.paper == .night ? .dark:.light)
-        .task(id:"\(index)-\(retry)") { await load() }
-        .onChange(of:scenePhase) { _,phase in if phase != .active { library.flushPosition() } }
+        .onChange(of:scenePhase) { _,phase in if phase != .active { syncScroll();library.flushPosition() } }
         .onDisappear { library.flushPosition() }
         .onChange(of:style) { old,value in
             if (old.paper == .night) != (value.paper == .night) {
@@ -140,7 +147,7 @@ struct Reader:View {
             VStack(spacing:0) {
                 Color.clear.frame(height:pinned ? 68:10)
                 GeometryReader { proxy in
-                    let key = PageLayout(size:proxy.size,style:style,index:index,version:version)
+                    let key = PageLayout(size:proxy.size,style:style,index:index,version:retry,scroll:rolling)
                     ZStack {
                         if let error {
                             VStack(spacing:14) {
@@ -148,6 +155,17 @@ struct Reader:View {
                                 Button("重试") { retry += 1 }
                                 Button("退出阅读") { exitReader() }
                             }
+                        } else if rolling && ready && layoutKey?.scroll==true {
+                            #if os(iOS)
+                            ContinuousPaper(leaves:leaves,chapter:index,anchor:anchor,request:request,handle:scrollHandle,
+                                moved:{ n,p,o in
+                                    guard leaves[n] != nil else{return}
+                                    index=n;page=p;anchor=o;record()
+                                },retry:{jump($0)},failed:failed,tapped:{ x in
+                                    hasRead=true
+                                    if (0.3...0.7).contains(x){toggle()}else{turn(bothNext || x>0.5 ? 1:-1)}
+                                })
+                            #endif
                         } else if let fixedImage {
                             Image(decorative:fixedImage,scale:1).resizable().scaledToFit()
                         } else if let pages, pages.ranges.indices.contains(page) {
@@ -160,7 +178,7 @@ struct Reader:View {
                             #endif
                         } else { ProgressView() }
                     }.frame(width:proxy.size.width,height:proxy.size.height).clipped()
-                    .onChange(of:key,initial:true) { _,_ in reflow(proxy.size) }
+                    .task(id:key) { await load(key) }
                 }
                 HStack {
                     Text(Date(),style:.time)
@@ -171,7 +189,7 @@ struct Reader:View {
                     if fixed { Text("\(index+1) / \(chapters.count) 页") } else if let pages { Text("\(page+1) / \(pages.ranges.count) 页") }
                 }.font(.system(size:11).monospacedDigit()).foregroundStyle(style.paper.ink.opacity(0.48)).frame(height:37)
             }.overlay(alignment:.top) {
-                if !fixed && !pinned && !controls && page==0 && ready {
+                if !rolling && !fixed && !pinned && !controls && page==0 && ready {
                     HStack {
                         Text("《"+book.title+"》").lineLimit(1)
                         Text("·")
@@ -186,7 +204,7 @@ struct Reader:View {
         let stride=vertical ? size.height+12 : size.width+CGFloat(style.margin)*2
         return ForEach(max(0,page-1)..<min(page+2,layout.ranges.count),id:\.self) { number in
             let amount=CGFloat(number-page)*stride+drag
-            PrintedPage(layout:layout,page:number)
+            PrintedPage(layout:layout,page:number).equatable()
                 .frame(width:size.width,height:size.height)
                 .offset(x:vertical ? 0:amount,y:vertical ? amount:0)
                 .accessibilityHidden(number != page)
@@ -245,7 +263,7 @@ struct Reader:View {
         }.font(.system(size:19)).foregroundStyle(style.paper.ink).padding(.horizontal,18).padding(.top,6).glassGroup()
     }
     @ViewBuilder private var menuLayer:some View {
-            if controls || (!ready && bodyText.isEmpty) || lift>0 {
+            if controls || !ready || lift>0 {
                 VStack(spacing:0) {
                     navigation
                     // Only the space strictly between the bars may dismiss the menu.
@@ -337,6 +355,7 @@ struct Reader:View {
         persistMarks()
     }
     private func toggleMark() {
+        syncScroll()
         if let mark=pageMark { removeMark(mark);return }
         if fixed {
             marks.insert(PageMark(chapter:index,title:title,offset:0,page:index+1,quote:title,edition:book.dataID),at:0)
@@ -344,10 +363,10 @@ struct Reader:View {
         }
         guard let pages,pages.ranges.indices.contains(page) else { return }
         let r=pages.ranges[page]
-        let start=max(pages.start,r.location)
+        let start=min(pages.content.length,max(pages.start,rolling ? anchor:r.location))
         let length=max(0,r.location+r.length-start)
         let quote=(pages.content.string as NSString).substring(with:NSRange(location:start,length:length)).clean
-        let mark=PageMark(chapter:index,title:title,offset:r.location,page:page+1,quote:String(quote.prefix(88)),edition:book.dataID)
+        let mark=PageMark(chapter:index,title:title,offset:rolling ? anchor:r.location,page:page+1,quote:String(quote.prefix(88)),edition:book.dataID)
         withAnimation(reduceMotion ? .easeOut(duration:0.15):.spring(response:0.38,dampingFraction:0.61)) {
             marks.insert(mark,at:0)
         }
@@ -355,31 +374,35 @@ struct Reader:View {
     }
     func exitReader() {
         guard library.current?.id==book.id else { return }
-        record();library.flushPosition()
+        syncScroll();record();library.flushPosition()
         library.current=nil
     }
     func night() {
         if style.paper == .night { style.paper = previousPaper }
         else { previousPaper = style.paper; style.paper = .night }
     }
-    func toggle() { withAnimation(.easeOut(duration:0.16)) { controls.toggle() } }
+    func toggle() { syncScroll();withAnimation(.easeOut(duration:0.16)) { controls.toggle() } }
     func jump(_ dest:Int,last:Bool = false,offset:Int=0) {
         guard chapters.indices.contains(dest) else { return }
-        if fixed {
-            guard dest != index else { return }
-            fixedImage=nil;error=nil;index=dest;return
-        }
-        if dest == index,let pages { setPage(pages.page(for:offset));return }
-        anchor = last ? Int.max:offset
-        bodyText = chapters[dest].text; pages = nil; error = nil; page = 0
-        index = dest
-        if !bodyText.isEmpty { version+=1 }
+        anchor=last ? Int.max:offset
+        index=dest;error=nil;request+=1
+        page=pages?.page(for:anchor) ?? 0
+        if let pages,anchor>=pages.content.length {anchor=pages.ranges[page].location}
+        if ready {record()}else{failed.remove(dest);retry+=1}
+    }
+    private func syncScroll(){
+        #if os(iOS)
+        if rolling {scrollHandle.view?.commit()}
+        #endif
     }
     func turn(_ delta:Int) {
+        #if os(iOS)
+        if rolling {scrollHandle.view?.advance(delta,animated:!reduceMotion);return}
+        #endif
         if fixed { jump(index+delta);return }
         guard let pages else { return }
         if pages.ranges.indices.contains(page+delta) {
-            withAnimation(reduceMotion || turnStyle == .instant || turnStyle == .curl ? nil:.easeOut(duration:0.25)) { drag=0;setPage(page+delta) }
+            withAnimation(reduceMotion || turnStyle == .instant || turnStyle == .curl ? nil:.timingCurve(0.2,0.76,0.26,1,duration:0.19)) { drag=0;setPage(page+delta) }
         } else if chapters.indices.contains(index+delta) {
             jump(index+delta,last:delta<0)
         } else { hint = delta>0 ? "全书完":"已是第一页" }
@@ -388,6 +411,7 @@ struct Reader:View {
         guard let pages, pages.ranges.indices.contains(dest) else { return }
         page = dest
         anchor = pages.ranges[page].location
+        if rolling {request+=1}
         record()
     }
     func record() {
@@ -399,35 +423,75 @@ struct Reader:View {
         let within = page+1 == pages.ranges.count ? 1:Double(page)/Double(pages.ranges.count)
         library.record(book,chapter:index,offset:anchor,progress:(Double(index)+within)/Double(chapters.count))
     }
-    func load() async {
-        if !bodyText.isEmpty { return }
-        error = nil
+    // The worker is the only owner until it hands the completed layout to the main actor.
+    private struct PreparedText: @unchecked Sendable { let value:Typesetter }
+    private func prepare(_ n:Int,_ key:PageLayout) async throws -> PreparedLeaf {
+        let target=book,item=chapters[n]
+        if fixed {
+            let rendering=Task.detached { try LocalFile.render(target,item,n) }
+            let image=try await rendering.value
+            try Task.checkCancellation()
+            return PreparedLeaf(layout:nil,image:image)
+        }
+        let text=try await Task.detached {try LocalFile.body(target,item)}.value
+        try Task.checkCancellation()
+        // Resolve the user font registry on the UI thread before creating immutable frames.
+        let faces=Typesetter.families(key.style.font)
+        let task=Task.detached(priority:n==key.index ? .userInitiated:.utility) {
+            PreparedText(value:Typesetter(title:item.title,body:text,bounds:key.size,style:key.style,faces:faces,scroll:key.scroll))
+        }
+        let layout=await withTaskCancellationHandler(operation:{await task.value.value},onCancel:{task.cancel()})
+        try Task.checkCancellation()
+        guard !layout.ranges.isEmpty else {throw Issue("无法排版这一章")}
+        return PreparedLeaf(layout:layout,image:nil)
+    }
+    private func load(_ key:PageLayout) async {
+        guard key.size.width>60,key.size.height>55 else {return}
+        let pos=key.index
+        error=nil
         do {
-            if chapters.isEmpty { chapters = try await Disk.load(book) }
-            try Task.checkCancellation()
-            guard chapters.indices.contains(index) else { throw Issue("原章节已不存在，请选择目录") }
-            if fixed {
-                let pos=index,item=chapters[index],target=book
-                let rendered=try await Task.detached { try LocalFile.render(target,item,pos) }.value
+            if chapters.isEmpty {
+                let result=try await Disk.load(book)
                 try Task.checkCancellation()
-                fixedImage=rendered;record();return
+                chapters=result
             }
-            let item=chapters[index],target=book
-            let value = try await Task.detached { try LocalFile.body(target,item) }.value
-            try Task.checkCancellation()
-            bodyText = value
-            version += 1
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            guard chapters.indices.contains(pos) else {throw Issue("原章节已不存在，请选择目录")}
+            let rebuild=layoutKey?.size != key.size || layoutKey?.style != key.style || layoutKey?.scroll != key.scroll
+            if rebuild || leaves[pos]==nil {
+                if rebuild && ready {try await Task.sleep(for:.milliseconds(55))}
+                let value=try await prepare(pos,key)
+                try Task.checkCancellation()
+                guard index==pos else{return}
+                leaves.removeAll();failed=[]
+                leaves[pos]=value
+                request+=1
+                page=value.layout?.page(for:anchor) ?? 0
+                if let layout=value.layout,anchor>=layout.content.length {anchor=layout.ranges[page].location}
+                record()
+            }
+            layoutKey=key
+            let radius=key.scroll && !fixed ? 2:1
+            if leaves.keys.contains(where:{abs($0-pos)>radius}) {leaves=leaves.filter {abs($0.key-pos)<=radius}}
+            if !failed.isEmpty {failed=[]}
+            // Avoid starting unnecessary reads while scrubbing the directory.
+            if !key.scroll {try await Task.sleep(for:.milliseconds(80))}
+            for delta in 1...radius {
+                for n in [pos+delta,pos-delta] where chapters.indices.contains(n) && leaves[n]==nil {
+                    if delta>1 && leaves[(pos+n)/2]==nil {continue}
+                    try Task.checkCancellation()
+                    do {
+                        let value=try await prepare(n,key)
+                        try Task.checkCancellation()
+                        guard index==pos else{return}
+                        leaves[n]=value
+                    } catch {
+                        if key.scroll && !Task.isCancelled {failed.insert(n)}
+                    }
+                }
+            }
+        }catch{if !Task.isCancelled && index==pos {self.error=error.localizedDescription}}
     }
-    func reflow(_ size:CGSize) {
-        guard !bodyText.isEmpty, size.width>60,size.height>55 else { return }
-        let layout = Typesetter(title:title,body:bodyText,bounds:size,style:style)
-        guard !layout.ranges.isEmpty else { return }
-        page = layout.page(for:anchor)
-        if anchor >= layout.content.length { anchor = layout.ranges[page].location }
-        pages = layout
-        record()
-    }
+
 }
 
 extension Typography {
@@ -687,3 +751,192 @@ private struct TurningPaper:UIViewControllerRepresentable {
 }
 #endif
 
+
+private struct PreparedLeaf {
+    let layout:Typesetter?
+    let image:CGImage?
+}
+#if os(iOS)
+// Explicit jumps and volume keys are separate from native scroll notifications.
+@MainActor private final class ScrollHandle {
+    weak var view:ContinuousPaper.Surface?
+}
+
+private struct ContinuousPaper:UIViewRepresentable {
+    let leaves:[Int:PreparedLeaf]
+    let chapter:Int
+    let anchor:Int
+    let request:Int
+    let handle:ScrollHandle
+    let moved:(Int,Int,Int)->Void
+    let retry:(Int)->Void
+    let failed:Set<Int>
+    let tapped:(CGFloat)->Void
+
+    func makeUIView(context:Context)->Surface {
+        let surface=Surface()
+        surface.delegate=surface
+        surface.showsVerticalScrollIndicator=false
+        surface.contentInsetAdjustmentBehavior = .never
+        surface.alwaysBounceVertical=true
+        surface.addGestureRecognizer(UITapGestureRecognizer(target:surface,action:#selector(Surface.tap(_:))))
+        handle.view=surface
+        return surface
+    }
+    func updateUIView(_ view:Surface,context:Context){view.update(self)}
+
+    final class Tile:UIView {
+        var layout:Typesetter?
+        var number=0
+        override func draw(_ rect:CGRect) {
+            guard let layout,let cg=UIGraphicsGetCurrentContext() else {return}
+            layout.draw(number,in:cg,size:layout.rect.boundingBox.size)
+        }
+    }
+
+    final class Surface:UIScrollView,UIScrollViewDelegate {
+        struct Key:Hashable {let chapter:Int,number:Int}
+        struct Row {
+            var key:Key {Key(chapter:chapter,number:number)}
+            let chapter:Int,number:Int,frame:CGRect
+        }
+        private var rows=[Row]()
+        private var visible=[Key:UIView]()
+        private var model:ContinuousPaper?
+        private var builtSize=CGSize.zero
+        private var changing=false
+        private var lastRow = -1
+        @objc func tap(_ gesture:UITapGestureRecognizer){
+            let point=gesture.location(in:self)
+            if let row=rows.first(where:{$0.frame.contains(point)}),model?.failed.contains(row.chapter)==true {
+                model?.retry(row.chapter);return
+            }
+            model?.tapped(point.x/max(1,bounds.width))
+        }
+        func advance(_ d:Int,animated:Bool) {
+            let target=contentOffset.y+CGFloat(d)*max(1,bounds.height-45)
+            setContentOffset(CGPoint(x:0,y:max(0,min(target,contentSize.height-bounds.height))),animated:animated)
+        }
+        override func layoutSubviews(){
+            super.layoutSubviews()
+            if builtSize != bounds.size,let model { update(model) }
+            displayTiles()
+        }
+        func update(_ next:ContinuousPaper){
+            guard !changing else {return}
+            let prior=model
+            model=next
+            guard bounds.width>0,bounds.height>0 else {return}
+            let oldRow=rows.first { $0.frame.maxY>max(0,contentOffset.y) }
+            let rel=contentOffset.y-(oldRow?.frame.minY ?? 0)
+            let jump=prior?.request != next.request || builtSize != bounds.size ||
+                prior?.leaves[next.chapter]?.layout?.engine !== next.leaves[next.chapter]?.layout?.engine
+            let keys=next.leaves.keys.sorted()
+            if !jump,prior?.leaves.keys.sorted()==keys,prior?.failed==next.failed {return}
+            changing=true
+            defer {changing=false}
+            if jump || prior?.failed != next.failed {
+                visible.values.forEach{$0.removeFromSuperview()}
+                visible.removeAll()
+            }
+            rows.removeAll(keepingCapacity:true)
+            builtSize=bounds.size;lastRow = -1
+            var y:CGFloat=0,target:CGFloat=0
+            for k in Set(keys).union(next.failed).sorted() {
+                let leaf=next.leaves[k]
+                let layout=leaf?.layout
+                let count=layout?.ranges.count ?? 1
+                let targetPage=jump && k==next.chapter ? (layout?.page(for:next.anchor) ?? 0):-1
+                for n in 0..<count {
+                    let h:CGFloat
+                    if let layout { h=layout.heights[n] }
+                    else if let image=leaf?.image { h=ceil(bounds.width*CGFloat(image.height)/CGFloat(image.width))+6 }
+                    else {h=86}
+                    let box=CGRect(x:0,y:y,width:bounds.width,height:h)
+                    rows.append(Row(chapter:k,number:n,frame:box))
+                    if !jump,let oldRow,oldRow.chapter==k,oldRow.number==n {target=y+rel}
+                    if n==targetPage {
+                        target=y
+                        if let layout,next.anchor>layout.ranges[n].location {
+                            let frame=layout.frame(n)
+                            let lines=CTFrameGetLines(frame) as! [CTLine]
+                            if let line=lines.lastIndex(where:{ CTLineGetStringRange($0).location<=next.anchor }){
+                                target+=top(frame,lines[line],line,layout)
+                            }
+                        }
+                    }
+                    y+=h
+                }
+            }
+            // A short chapter must remain reachable at the top until its neighbor arrives.
+            let tail=rows.last?.frame.minY ?? 0
+            contentSize=CGSize(width:bounds.width,height:max(y,tail+bounds.height))
+            let newY=max(0,min(target,contentSize.height-bounds.height))
+            if jump || abs(newY-contentOffset.y)>0.5 {
+                contentOffset=CGPoint(x:0,y:newY)
+            }
+            displayTiles()
+        }
+        private func top(_ frame:CTFrame,_ line:CTLine,_ i:Int,_ layout:Typesetter)->CGFloat {
+            var p=CGPoint.zero,ascent:CGFloat=0
+            CTFrameGetLineOrigins(frame,CFRange(location:i,length:1),&p)
+            CTLineGetTypographicBounds(line,&ascent,nil,nil)
+            return max(0,layout.rect.boundingBox.height-p.y-ascent)
+        }
+        private func displayTiles(){
+            guard let model,!rows.isEmpty else{return}
+            let window=bounds.insetBy(dx:0,dy:-bounds.height*0.65)
+            var unused=Set(visible.keys)
+            for row in rows {
+                if row.frame.minY>window.maxY {break}
+                guard row.frame.intersects(window) else {continue}
+                let key=row.key
+                unused.remove(key)
+                if let tile=visible[key] {
+                    if tile.frame != row.frame {tile.frame=row.frame}
+                    continue
+                }
+                let v:UIView
+                if let layout=model.leaves[row.chapter]?.layout {
+                    let tile=Tile(frame:row.frame);tile.layout=layout;tile.number=row.number;tile.backgroundColor = .clear
+                    tile.isOpaque=false;tile.isAccessibilityElement=true
+                    let range=layout.ranges[row.number]
+                    tile.accessibilityLabel=(layout.content.string as NSString).substring(with:NSRange(location:range.location,length:range.length))
+                    v=tile
+                }else if let img=model.leaves[row.chapter]?.image {
+                    let image=UIImageView(image:UIImage(cgImage:img));image.contentMode = .scaleAspectFit
+                    image.frame=row.frame;v=image
+                }else{
+                    let label=UILabel(frame:row.frame);label.textAlignment = .center;label.text="载入失败，轻点重试";v=label
+                }
+                addSubview(v);visible[key]=v
+            }
+            for key in unused {visible.removeValue(forKey:key)?.removeFromSuperview()}
+        }
+        func commit(_ precise:Bool=true){
+            guard !changing,let model,
+                  let i=rows.firstIndex(where:{$0.frame.maxY>max(0,contentOffset.y)}) else {return}
+            let row=rows[i]
+            guard model.leaves[row.chapter] != nil,precise || i != lastRow else{return}
+            lastRow=i
+            var offset=0
+            if let layout=model.leaves[row.chapter]?.layout {
+                offset=layout.ranges[row.number].location
+                if precise && contentOffset.y-row.frame.minY>1 {
+                    let frame=layout.frame(row.number)
+                    let lines=CTFrameGetLines(frame) as! [CTLine]
+                    let y=contentOffset.y-row.frame.minY
+                    if let n=lines.indices.last(where:{top(frame,lines[$0],$0,layout)<=y+1}){
+                        offset=CTLineGetStringRange(lines[n]).location
+                    }
+                }
+            }
+            model.moved(row.chapter,row.number,offset)
+        }
+        func scrollViewDidScroll(_ scrollView:UIScrollView){commit(false)}
+        func scrollViewDidEndDecelerating(_ scrollView:UIScrollView){commit()}
+        func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView){commit()}
+        func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool){if !decelerate {commit()}}
+    }
+}
+#endif

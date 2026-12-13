@@ -215,8 +215,13 @@ enum LocalFile {
                 if book.coverFile != nil { break }
             }
         } else if let s=dict["embedded"] as? String,!s.isEmpty,let bytes=Data(base64Encoded:s) { setCover(bytes) }
+        var toc=items.map{Chapter(title:$0["title"] ?? "正文",text:$0["text"] ?? "",start:$0["start"].flatMap(Int.init),length:$0["length"].flatMap(Int.init))}
+        // Keep inline and already-indexed chapters in their original order.
+        if toc.reduce(0,{ $0 + $1.text.utf8.count }) > 128_000 {
+            try writer.indexInline(&toc)
+        }
         success=true
-        return (book,items.map{Chapter(title:$0["title"] ?? "正文",text:$0["text"] ?? "",start:$0["start"].flatMap(Int.init),length:$0["length"].flatMap(Int.init))})
+        return (book,toc)
     }
     static func render(_ book:Book,_ chapter:Chapter,_ index:Int,limit:Int=2400)throws -> CGImage {
         let url=Disk.folder.appendingPathComponent(book.dataID+"-pages")
@@ -250,6 +255,22 @@ private final class TextIndex {
     var offset=0
     var chapters=0
     init(_ book:Book){url=Disk.folder.appendingPathComponent(book.dataID+"-body")}
+
+    func indexInline(_ toc:inout [Chapter]) throws {
+        let fm=FileManager.default
+        try fm.createDirectory(at:Disk.folder,withIntermediateDirectories:true)
+        if !fm.fileExists(atPath:url.path) { try Data().write(to:url) }
+        let out=try FileHandle(forWritingTo:url)
+        defer { try? out.close() }
+        var start=Int(try out.seekToEnd())
+        for i in toc.indices where toc[i].start == nil && !toc[i].text.isEmpty {
+            let bytes=Data(toc[i].text.utf8)
+            guard bytes.count<=200_000 else { continue }
+            try out.write(contentsOf:bytes)
+            toc[i].start=start;toc[i].length=bytes.count;toc[i].text=""
+            start+=bytes.count
+        }
+    }
 
     func append(_ data:Data,markup:Bool,label:String)throws -> [Chapter] {
         let fm=FileManager.default

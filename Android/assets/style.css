@@ -320,3 +320,14 @@ body.reading #sheet.readerPrefs,body.reading #sheet.tocSheet{box-shadow:inset 0 
 @keyframes scanSpin{to{transform:rotate(1turn)}}
 @media(max-width:350px){.paperFan{transform:scale(.9)}.paperCard{padding-left:6px}.paperCard b{font-size:12px}}
 @media(prefers-reduced-motion:reduce){.paperCard,.importStatus i,.firstBooks button{animation:none;transition:none}.gather .paperCard{transform:translate(var(--x),var(--y)) rotate(var(--tilt))}}
+
+/* Let Chromium scroll the text surface without intercepting each touch. */
+#reader.continuous,#reader.continuous #paper{touch-action:pan-y}
+#reader.continuous #paper{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none}
+.continuous #pages{bottom:auto;min-height:100%;column-count:auto;column-width:auto;overflow:visible}
+.continuous #pages section{display:flow-root;position:relative;padding-bottom:22px}
+.continuous #pages section.pictureSection{padding-bottom:6px}
+.continuous #pages section:last-child{min-height:var(--screen-height)}
+.continuous #pages .fixedPage{height:auto}
+.continuous .streamRetry{text-align:center;padding:24px}
+#reader:not(.continuous) #pages{will-change:transform}

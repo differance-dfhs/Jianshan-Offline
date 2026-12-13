@@ -96,6 +96,7 @@ struct PageLayout: Equatable {
     let style:Typography
     let index:Int
     let version:Int
+    let scroll:Bool
 }
 struct Typesetter {
     let engine: CTFramesetter
@@ -106,8 +107,20 @@ struct Typesetter {
     let content:NSAttributedString
     let start:Int
     var ranges = [CFRange]()
+    // Cache a small viewport, never all frames of a long chapter.
+    private let frames = NSCache<NSNumber,FrameBox>()
+    private final class FrameBox {
+        let value:CTFrame
+        init(_ frame:CTFrame){value=frame}
+    }
+    var heights=[CGFloat]()
+    static func families(_ font:Int)->[String] {
+        let script=ReadingFonts.available.first { ReadingFonts.faces[$0].name.contains("楷") }
+        return [ReadingFonts.selected(font).postscript,ReadingFonts.selected(script ?? 0).postscript]
+    }
 
-    init(title:String,body:String,bounds:CGSize,style:Typography) {
+    init(title:String,body:String,bounds:CGSize,style:Typography,faces:[String]?=nil,scroll:Bool=false) {
+        frames.countLimit=5
         let heading = NSMutableParagraphStyle()
         // Only the opening frame reserves headroom. Keep the original string offsets for bookmarks.
         let compact=bounds.height<420
@@ -120,11 +133,10 @@ struct Typesetter {
         paragraph.lineSpacing = style.spacing
         paragraph.paragraphSpacing = style.paragraphGap ?? (style.spacing + 4)
         paragraph.firstLineHeadIndent = (style.size + style.kern)*2
-        let family=ReadingFonts.selected(style.font).postscript
+        let names=faces ?? Self.families(style.font),family=names[0]
         let color = style.paper.ink.cgColor ?? CGColor(gray:0.16,alpha:1)
         rule=color.copy(alpha:0.68) ?? color
-        let script=ReadingFonts.available.first { ReadingFonts.faces[$0].name.contains("楷") }
-        let titleFace=ReadingFonts.selected(script ?? 0).postscript
+        let titleFace=names[1]
         let titleSize=min(compact ? 22.0:30.0,max(22,style.size+8))
         let data = NSMutableAttributedString(string:title+"\n",attributes:[
             .font:CTFontCreateWithName(titleFace as CFString,titleSize,nil),.kern:1.2,
@@ -148,35 +160,63 @@ struct Typesetter {
             let frame = CTFramesetterCreateFrame(framesetter,CFRange(location:offset,length:0),offset==0 ? first:path,nil)
             let r = CTFrameGetVisibleStringRange(frame)
             guard r.length>0 else { break }
-            ranges.append(r); offset += r.length
+            if Task.isCancelled { break }
+            if ranges.count<2 {frames.setObject(FrameBox(frame),forKey:NSNumber(value:ranges.count))}
+            ranges.append(r);offset+=r.length
+            if scroll {
+                // Remove unused space at text tile boundaries, preserving paragraph leading.
+                let lines=CTFrameGetLines(frame) as! [CTLine]
+                var point=CGPoint.zero,descent:CGFloat=0
+                if let last=lines.last {
+                    CTFrameGetLineOrigins(frame,CFRange(location:lines.count-1,length:1),&point)
+                    CTLineGetTypographicBounds(last,nil,&descent,nil)
+                }
+                let paragraphEnd=data.mutableString.character(at:offset-1)==10
+                let gap=offset==data.length ? 26:style.spacing+(paragraphEnd ? paragraph.paragraphSpacing:0)
+                heights.append(ceil(bounds.height-point.y+descent+gap))
+            }
         }
     }
     func page(for offset:Int)->Int {
         ranges.lastIndex { $0.location <= offset } ?? 0
     }
     func frame(_ page:Int)->CTFrame {
-        CTFramesetterCreateFrame(engine,CFRange(location:ranges[page].location,length:0),page==0 ? opening:rect,nil)
+        let key=NSNumber(value:page)
+        if let hit=frames.object(forKey:key) {return hit.value}
+        let value=CTFramesetterCreateFrame(engine,CFRange(location:ranges[page].location,length:0),page==0 ? opening:rect,nil)
+        frames.setObject(FrameBox(value),forKey:key)
+        return value
     }
 }
-struct PrintedPage: View {
+extension Typesetter {
+    func draw(_ page:Int,in cg:CGContext,size:CGSize) {
+        cg.saveGState()
+        defer {cg.restoreGState()}
+        cg.textMatrix = .identity
+        cg.translateBy(x:0,y:size.height)
+        cg.scaleBy(x:1,y:-1)
+        let frame=self.frame(page)
+        CTFrameDraw(frame,cg)
+        guard page==0,let lines=CTFrameGetLines(frame) as? [CTLine],
+              let last=lines.lastIndex(where:{CTLineGetStringRange($0).location < self.start}) else { return }
+        var point=CGPoint.zero
+        CTFrameGetLineOrigins(frame,CFRange(location:last,length:1),&point)
+        let y=point.y-self.ruleGap
+        guard y>1 else { return }
+        cg.setStrokeColor(self.rule);cg.setLineWidth(0.75)
+        cg.move(to:CGPoint(x:0,y:y));cg.addLine(to:CGPoint(x:size.width,y:y));cg.strokePath()
+    }
+}
+struct PrintedPage: View, Equatable {
+    static func ==(lhs:Self,rhs:Self)->Bool {
+        lhs.page==rhs.page && lhs.layout.engine === rhs.layout.engine
+    }
     let layout:Typesetter
     let page:Int
     var body:some View {
         Canvas { ctx,size in
             ctx.withCGContext { cg in
-                cg.textMatrix = .identity
-                cg.translateBy(x:0,y:size.height)
-                cg.scaleBy(x:1,y:-1)
-                let frame=layout.frame(page)
-                CTFrameDraw(frame,cg)
-                guard page==0,let lines=CTFrameGetLines(frame) as? [CTLine],
-                      let last=lines.lastIndex(where:{CTLineGetStringRange($0).location < layout.start}) else { return }
-                var point=CGPoint.zero
-                CTFrameGetLineOrigins(frame,CFRange(location:last,length:1),&point)
-                let y=point.y-layout.ruleGap
-                guard y>1 else { return }
-                cg.setStrokeColor(layout.rule);cg.setLineWidth(0.75)
-                cg.move(to:CGPoint(x:0,y:y));cg.addLine(to:CGPoint(x:size.width,y:y));cg.strokePath()
+                layout.draw(page,in:cg,size:size)
             }
         }.accessibilityElement(children:.ignore)
         .accessibilityLabel((layout.content.string as NSString).substring(with:NSRange(location:layout.ranges[page].location,length:layout.ranges[page].length)))
@@ -374,7 +414,7 @@ enum TurnStyle:String,CaseIterable {
         case .instant:"无动画"
         case .smooth:"平滑"
         case .curl:"仿真"
-        case .vertical:"上下滑动"
+        case .vertical:"上下滚动"
     } }
     var glyph:Path {
         Path { p in
@@ -489,7 +529,7 @@ struct ReadingOptions:View {
                     }.buttonStyle(.plain).accessibilityAddTraits(turnStyle==item ? .isSelected:[])
                 }
             }
-            Text(turnStyle == .vertical ? "上滑下一页，下滑上一页。轻点中间打开菜单。" : "左滑下一页，右滑上一页。轻点中间打开菜单。")
+            Text(turnStyle == .vertical ? "上下连续滚动，松手后自然减速。轻点中间打开菜单。" : "左滑下一页，右滑上一页。轻点中间打开菜单。")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack { Text("轻点左右两侧均翻到下一页");Spacer();Toggle("轻点左右两侧均翻到下一页",isOn:$bothNext).labelsHidden() }.frame(minHeight:48)
             Divider()

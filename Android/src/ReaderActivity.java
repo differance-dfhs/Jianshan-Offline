@@ -194,6 +194,26 @@ public final class ReaderActivity extends Activity {
         AtomicFile f=new AtomicFile(file(key));FileOutputStream stream=f.startWrite();
         try{stream.write(bytes);f.finishWrite(stream);}catch(IOException e){f.failWrite(stream);throw e;}
     }
+    // New books keep a compact table of contents. Older inline records still open.
+    void writeLocal(String key,String value)throws Exception{
+        if(value.length()>64000&&key.matches("b[a-f0-9]{32}_0_toc[.]json")){
+            JSONArray toc=new JSONArray(value);
+            File body=new File(getFilesDir(),key.substring(1,33)+".body");
+            try(RandomAccessFile out=new RandomAccessFile(body,"rw")){
+                out.seek(out.length());
+                for(int i=0;i<toc.length();i++){
+                    JSONObject item=toc.getJSONObject(i);
+                    if(item.has("start")||!item.has("text"))continue;
+                    byte[] bytes=item.getString("text").getBytes(StandardCharsets.UTF_8);
+                    if(bytes.length==0||bytes.length>200000)continue;
+                    item.put("start",out.getFilePointer()).put("length",bytes.length);
+                    item.remove("text");out.write(bytes);
+                }
+            }
+            value=toc.toString();
+        }
+        save(key,value.getBytes(StandardCharsets.UTF_8));
+    }
     void reply(int id,String value,String err){
         String text=value==null?"":value;
         boolean large=text.length()>60000;
@@ -345,7 +365,7 @@ public final class ReaderActivity extends Activity {
                             new File(getFilesDir(),k+".import").delete();
                             new File(getFilesDir(),k+".word").delete();
                             break;
-                        case "write":save(k,o.getString("value").getBytes(StandardCharsets.UTF_8));break;
+                        case "write":writeLocal(k,o.getString("value"));break;
                         case "erase":file(k).delete();break;
                         default:throw new IOException("无效请求");
                     }

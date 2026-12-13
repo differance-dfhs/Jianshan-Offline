@@ -18,20 +18,23 @@ function meter(){
  let rec=day[current.id]??={title:current.title,author:current.author,art:current.art,photo:current.photo||current.autoPhoto,ms:0};
  rec.ms+=until-start;start=until
  }
- persist()
+ deferSave()
  }
  lastTick=ready&&current&&active&&menu.hidden&&!dialog&&now-idleAt<180000?now:0
 }
-function life(flag){if(!flag)finishTurn();active=flag;if(flag){idleAt=Date.now();controlState=''}meter()}
+function life(flag){if(!flag){finishTurn();reportScroll(stream,true);flushRead()}active=flag;if(flag){idleAt=Date.now();controlState=''}meter()}
 document.addEventListener('visibilitychange',()=>life(!document.hidden));
 setInterval(()=>{if(current&&ready){meter();footer()}},10000);
 function navbar(){
  return `<div class="flex navbar">${ico('exit','back','退出阅读','glass')}${btn('bookDetails','<span class="cut">'+esc(current.title)+'</span>'+ic('next'),'pill glass bookTitle','书籍详情')}${ico('bookmark','mark',pageMark()?'移除书签':'添加书签','glass '+(pageMark()?'flag':''))}</div>`
 }
+let lastBattery=0,cachedCharge=-1;
 function footer(){
  if(!current||!ready)return;
- let now=new Date(),charge=ReaderHost.battery();
- running.innerHTML=pref.pinned?navbar():page>0?'':'<span class="chapterHead cut">《'+esc(current.title)+'》 · '+esc(list[index].title)+'</span>';
+ const now=new Date();
+ if(+now-lastBattery>15000){cachedCharge=ReaderHost.battery();lastBattery=+now}
+ const charge=cachedCharge;
+ running.innerHTML=pref.pinned?navbar():stream||page>0?'':'<span class="chapterHead cut">《'+esc(current.title)+'》 · '+esc(list[index].title)+'</span>';
  const mark=pageMark();
  folio.innerHTML=`<span>${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}　${charge>=0&&charge<=100?charge+'%':''}</span><span>${mark?'◆　':''}${current.fixed?index+1:page+1} / ${current.fixed?list.length:count} 页</span>`
 }
@@ -46,6 +49,7 @@ function appearance(){
  meter()
 }
 function showMenu(flag){
+ if(flag)reportScroll(stream,true);
  finishTurn();
  menu.hidden=!flag;running.hidden=folio.hidden=flag;meter();if(!flag){menu.innerHTML='';return}
  menu.innerHTML=`${navbar()}
@@ -56,7 +60,7 @@ function showMenu(flag){
 }
 function exitBook(){
  finishTurn();
- if(!current)return;meter();ready=false;loading=false;turnID++;flowID++;
+ if(!current)return;reportScroll(stream,true);meter();flushRead();stopStream();neighbors.clear();ready=false;loading=false;turnID++;flowID++;
  current=null;appliedTheme='';nodes=[];bookText='';
  document.body.classList.remove('reading');
  closeSheet();showMenu(false);reader.hidden=true;pages.innerHTML='';paper.style.transform='';document.body.classList.remove('night');
@@ -71,7 +75,11 @@ async function openBook(b){
  document.body.classList.add('reading');
  reader.hidden=false;document.body.style.overflow='hidden';appearance();
  let v=++turnID;message('正在打开书籍…',true);
- try{let a=JSON.parse(await file('data/'+linkFile(b,'toc.json')));if(v!==turnID)return;list=a;
+ try{
+ const key=linkFile(b,'toc.json');
+ const a=latestTOC?.key===key?latestTOC.items:JSON.parse(await file('data/'+key));
+ if(v!==turnID)return;
+ list=a;latestTOC={key,items:a};
  if(!a.length)throw Error('未能读取目录');await loadChapter(clamp(b.chapter||0,0,a.length-1),b.offset||0)
  }catch(e){if(v===turnID){loading=false;message(e.message)}}
 }
@@ -80,34 +88,169 @@ function message(t,wait=false){
  running.innerHTML='';folio.innerHTML='';pages.innerHTML=`<div class="empty" style="margin-top:24vh">${esc(t)}<div class="wrap" style="justify-content:center;margin-top:20px">${btn('exit','返回书架','secondary')}${wait?'':btn('retryBook','重试','primary')+(list.length?btn('toc','目录','secondary'):'')}</div></div>`
 }
 actions.retryBook=()=>openBook(current);
-async function loadChapter(n,offset=0){
- if(!current||!list[n])return toast(n<0?'已是第一章':'已到最后一章');
- meter();ready=false;loading=true;showMenu(false);closeSheet();const v=++turnID;flowID++;
- try{
- if(current.fixed){
-  nodes=[];bookText=list[n].title;count=1;page=0;stride=0;
-  const img=new Image();img.className='fixedPage';img.alt=bookText;
-  img.src='page/'+current.id+'/'+n;
-  await img.decode();if(v!==turnID)return;
-  index=n;pages.style.columnWidth='auto';pages.replaceChildren(img);
-  ready=true;loading=false;showPage(0,false,0);return
+// The scroll container owns the gesture, including momentum. Keep only a small
+// window of chapters mounted, with stable screen coordinates when prepending.
+let stream=null,latestTOC=null,savePending=0;
+const neighbors=new Map(),offsets=new Map();
+function deferSave(){
+ if(!savePending)savePending=setTimeout(flushRead,650)
+}
+function flushRead(){clearTimeout(savePending);savePending=0;persist()}
+function sectionAt(n){
+ if(!neighbors.has(n)){
+  const b=current,item=list[n];
+  const value=b.fixed?(async()=>{
+   const img=new Image();img.className='fixedPage';img.alt=item.title;
+   img.src='page/'+b.id+'/'+n;await img.decode();return img
+  })():item.start==null?Promise.resolve(item.text):host('section',{key:b.id,start:item.start,length:item.length});
+  neighbors.set(n,value);
+  value.catch(()=>{if(neighbors.get(n)===value)neighbors.delete(n)})
  }
- const item=list[n],txt=item.start==null?item.text:await host('section',{key:current.id,start:item.start,length:item.length});
+ return neighbors.get(n)
+}
+function prime(n){
+ for(const k of neighbors.keys())if(Math.abs(k-n)>1)neighbors.delete(k);
+ for(const k of [n+1,n-1])if(list[k])sectionAt(k)
+}
+function makeSection(n,txt){
+ const el=document.createElement('section');el.dataset.chapter=n;
+ if(current.fixed){el.className='pictureSection';el.append(txt);return {n,el,nodes:[],text:list[n].title}}
+ const data=txt.split(/\r\n|\n|\r/).map(t=>t.trim()).filter(Boolean);
+ if(!data.length)throw Error('正文为空');
+ el.innerHTML='<h2>'+esc(list[n].title)+'</h2>'+data.map(t=>'<p>'+esc(t)+'</p>').join('');
+ let start=0;
+ const rows=Array.from(el.querySelectorAll('p'),p=>{let r={node:p.firstChild,start,len:p.textContent.length};start+=r.len;return r});
+ return {n,el,nodes:rows,text:data.join('')}
+}
+function stopStream(){
+ if(stream){clearTimeout(stream.timer);cancelAnimationFrame(stream.frame)}
+ stream=null;paper.onscroll=null;reader.classList.remove('continuous');paper.scrollTop=0
+}
+function activate(s){
+ index=s.n;nodes=s.nodes;bookText=s.text;
+ count=current.fixed?1:Math.max(1,Math.ceil(s.el.offsetHeight/paper.clientHeight))
+}
+function startStream(s,offset){
+ const state=stream={items:[s],pending:new Set(),failed:new Set()};
+ for(const k of neighbors.keys())if(Math.abs(k-s.n)>1)neighbors.delete(k);
+ pages.style.setProperty('--screen-height',paper.clientHeight+'px');
+ reader.classList.add('continuous');
+ pages.style.columnWidth='auto';pages.style.transform='none';pages.style.transition='none';
+ pages.replaceChildren(s.el);activate(s);
+ paper.scrollTop=offset<0?paper.scrollHeight:offset?charY(offset):0;
+ ready=true;loading=false;
+ reportScroll(state,false);
+ paper.onscroll=()=>{
+  if(state!==stream)return;
+  if(!state.frame)state.frame=requestAnimationFrame(()=>{state.frame=0;reportScroll(state,false)});
+  clearTimeout(state.timer);state.timer=setTimeout(()=>reportScroll(state,true),140)
+ };
+ extend(state,1);extend(state,-1)
+}
+function charY(off){
+ if(!nodes.length||!off)return 0;
+ const r=textRange(off);
+ return Math.max(0,r.getBoundingClientRect().top-stream.items.find(s=>s.n===index).el.getBoundingClientRect().top-3)
+}
+function readScrollAnchor(y){
+ if(current.fixed||!nodes.length||y<=1)return 0;
+ let lo=0,hi=bookText.length;
+ const edge=paper.getBoundingClientRect().top+1;
+ while(lo<hi){const m=(lo+hi)>>1;if(textRange(m).getBoundingClientRect().bottom<=edge)lo=m+1;else hi=m}
+ return Math.min(lo,bookText.length-1)
+}
+function reportScroll(state,precise){
+ if(!state||stream!==state||!current||!ready||!paper.clientHeight)return;
+ const top=paper.scrollTop,h=paper.clientHeight;
+ const s=state.items.reduce((v,i)=>i.el.offsetTop<=top+2?i:v,state.items[0]);
+ const y=Math.max(0,top-s.el.offsetTop),changed=s.n!==index;
+ if(changed)activate(s);
+ const p=clamp(Math.floor(y/h),0,count-1);
+ idleAt=Date.now();
+ if(precise||changed||page!==p||current.chapter!==index||!state.started){
+  state.started=true;page=p;
+  const offset=readScrollAnchor(y);
+  Object.assign(current,{chapter:index,offset,lastChapter:list[index].title,progress:(index+Math.min(1,(y+h)/s.el.offsetHeight))/list.length});
+  deferSave();footer()
+ }
+ if(top+h*2>paper.scrollHeight)extend(state,1);
+ if(top<h)extend(state,-1);
+ if(precise||state.items.length>6)trimStream(state)
+}
+function trimStream(state){
+ let delta=0;
+ while(state.items.length>3){
+  const a=state.items[0],b=state.items[state.items.length-1];
+  let old;
+  if(a.n<index-1){delta+=a.el.offsetHeight;old=state.items.shift()}
+  else if(b.n>index+1&&b.el.offsetTop>paper.scrollTop+paper.clientHeight){old=state.items.pop()}
+  else break;
+  old.el.remove();neighbors.delete(old.n)
+ }
+ if(delta)paper.scrollTop-=delta
+}
+async function extend(state,dir){
+ const n=(dir>0?state.items[state.items.length-1]:state.items[0]).n+dir;
+ if(!list[n]||state.pending.has(n)||state.failed.has(n))return;
+ state.pending.add(n);
+ try{
+  const txt=await sectionAt(n);
+  if(stream!==state)return;
+  const s=makeSection(n,txt);
+  if(dir>0){state.items.push(s);pages.append(s.el);activate(state.items.find(i=>i.n===index))}
+  else{state.items.unshift(s);pages.prepend(s.el);paper.scrollTop+=s.el.offsetHeight}
+  if(dir>0&&paper.scrollTop+paper.clientHeight*2>paper.scrollHeight)extend(state,1);
+  if(dir<0&&paper.scrollTop<paper.clientHeight)extend(state,-1);
+ }catch(e){
+  if(stream!==state)return;
+  state.failed.add(n);
+  const retry=document.createElement('div');retry.className='streamRetry';
+  retry.innerHTML=btn('jump:'+n,'载入失败，点按重试','secondary');
+  if(dir>0)pages.append(retry);else{pages.prepend(retry);paper.scrollTop+=retry.offsetHeight}
+ }finally{state.pending.delete(n)}
+}
+function scrollByScreen(d){
+ const amount=paper.clientHeight-Math.max(20,pref.size+pref.spacing);
+ paper.scrollBy({top:amount*d,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})
+}
+async function loadChapter(n,offset=0,keepPanel=false){
+ if(!current||!list[n])return toast(n<0?'已是第一章':'已到最后一章');
+ meter();ready=false;loading=true;
+ if(!keepPanel){showMenu(false);closeSheet()}
+ const v=++turnID;flowID++;stopStream();offsets.clear();
+ try{
+ const txt=await sectionAt(n);
  if(v!==turnID)return;
- index=n;const data=txt.split(/\r\n|\n|\r/).map(t=>t.trim()).filter(Boolean);
- if(!data.length)throw Error('正文为空');bookText=data.join('');
- pages.innerHTML='<h2>'+esc(list[index].title)+'</h2>'+data.map(t=>'<p>'+esc(t)+'</p>').join('');
- let start=0;nodes=Array.from(pages.querySelectorAll('p'),p=>{let n={node:p.firstChild,start,len:p.textContent.length};start+=n.len;return n});
- await flow(offset);if(v!==turnID)return;
- if(!db.hinted){db.hinted=true;persist();toast('左右滑动翻页，轻点中央打开菜单')}
+ const section=makeSection(n,txt);
+ index=n;nodes=section.nodes;bookText=section.text;
+ pages.style.transition='none';pages.style.transform='none';
+ if(current.fixed){
+  count=1;page=0;stride=0;pages.style.columnWidth='auto';
+  if(pref.turnStyle==='vertical')startStream(section,offset);
+  else{pages.replaceChildren(txt);ready=true;loading=false;showPage(0,false,0)}
+ }else{
+  pages.replaceChildren(...section.el.childNodes);
+  await flow(offset);if(v!==turnID)return
+ }
+ if(!stream)prime(index);
+ if(!db.hinted){db.hinted=true;persist();toast(pref.turnStyle==='vertical'?'上下滚动，轻点中央打开菜单':'左右滑动翻页，轻点中央打开菜单')}
  }catch(e){if(v===turnID){loading=false;message(e.message)}}
 }
 async function flow(offset){
- if(!current||!nodes.length)return;
+ if(!current)return;
+ if(current.fixed){
+  if(stream)pages.style.setProperty('--screen-height',paper.clientHeight+'px');
+  if(!!stream!==(pref.turnStyle==='vertical'))await loadChapter(index,0,true);
+  return
+ }
+ if(!nodes.length)return;
  finishTurn();
  const stamp=++flowID,font=(fonts[pref.font]||fonts[0])[1];
- try{await document.fonts.load(pref.size+'px '+font,'见山')}catch{}
+ if(pref.font)try{await document.fonts.load(pref.size+'px '+font,'见山')}catch{}
  if(stamp!==flowID||!current)return;
+ const section=stream?.items.find(s=>s.n===index);
+ stopStream();offsets.clear();
+ if(section)pages.replaceChildren(...section.el.childNodes);
  let w=paper.clientWidth;stride=w+48;
  pages.style.setProperty('--opening',Math.max(42,Math.round(paper.clientHeight*.18))+'px');
  pages.style.setProperty('--paragraph-gap',pref.paragraphGap+'px');
@@ -117,23 +260,32 @@ async function flow(offset){
  const size=Number(pref.size)||19,spacing=Number(pref.spacing??9);
  const height=size+Math.max(6,Math.round(size*.30))+spacing;
  Object.assign(pages.style,{fontSize:size+'px',lineHeight:height+'px',fontFamily:font+', serif',letterSpacing:pref.track+'px',columnWidth:w+'px',transform:'none',transition:'none'});
+ if(pref.turnStyle==='vertical'){
+  const el=document.createElement('section');el.dataset.chapter=index;
+  el.append(...pages.childNodes);startStream({el,n:index,nodes,text:bookText},offset);
+  return
+ }
  count=Math.max(1,Math.round((pages.scrollWidth+48)/stride));loading=false;ready=true;
  // Preserve the same character across successive inset, font and size changes.
  const anchor=offset<0?null:clamp(offset||0,0,Math.max(0,bookText.length-1));
  showPage(anchor===null?count-1:anchor===0?0:pageAt(anchor),false,anchor);
  if(!menu.hidden&&!dialog)showMenu(true)
 }
-function pageAt(off){
- if(current?.fixed)return 0;
- if(!nodes.length||!stride)return 0;
+function textRange(off){
  let lo=0,hi=nodes.length;while(lo+1<hi){let m=(lo+hi)>>1;if(nodes[m].start<=off)lo=m;else hi=m}
  let n=nodes[lo],k=clamp(off-n.start,0,n.len-1),range=document.createRange();range.setStart(n.node,k);range.setEnd(n.node,k+1);
+ return range
+}
+function pageAt(off){
+ if(current?.fixed||!nodes.length||!stride)return 0;
+ if(stream)return clamp(Math.floor(charY(off)/paper.clientHeight),0,count-1);
+ const range=textRange(off);
  return clamp(Math.floor((range.getBoundingClientRect().left-pages.getBoundingClientRect().left+1)/stride),0,count-1)
 }
 function firstOffset(p){
- if(!p)return 0;let lo=0,hi=bookText.length;
+ if(!p)return 0;if(offsets.has(p))return offsets.get(p);let lo=0,hi=bookText.length;
  while(lo<hi){let m=(lo+hi)>>1;if(pageAt(m)<p)lo=m+1;else hi=m}
- return lo
+ offsets.set(p,lo);return lo
 }
 // Keep exactly one typeset chapter. A transient paper fold never owns any text.
 let activeTurn=null;
@@ -146,11 +298,9 @@ function finishTurn(){
 }
 function animateSheet(from,to){
  if(typeof paper.animate!=='function'||dialog||!menu.hidden)return;
- const forward=to>from,curl=pref.turnStyle==='curl';
- const duration=curl?345:245;
+ const forward=to>from,duration=285;
  let layer=null,effect;
  try{
-  if(curl){
    layer=document.createElement('div');
    layer.className='paperLeaf'+(forward?'':' backward');
    layer.setAttribute('aria-hidden','true');
@@ -162,10 +312,6 @@ function animateSheet(from,to){
     {transform:'translateX('+(side*43)+'%) skewY('+(side*2.4)+'deg)',offset:.48},
     {transform:'translateX('+(side*112)+'%) skewY(0deg)'}
    ],{duration,easing:'cubic-bezier(.25,.65,.35,1)'})
-  }else{
-   effect=paper.animate([{transform:'translateY('+(forward?1:-1)*paper.clientHeight+'px)'},{transform:'translateY(0)'}],
-    {duration,easing:'ease-out'})
-  }
  }catch{layer?.remove();return}
  const done=()=>{if(activeTurn?.effect===effect)finishTurn()};
  activeTurn={effect,layer,timer:setTimeout(done,duration+100)};
@@ -174,22 +320,28 @@ function animateSheet(from,to){
 function volumeTurn(d){if(current&&active&&ready&&menu.hidden&&!dialog&&pref.volume)turn(d)}
 function showPage(p,animate=true,anchor=undefined){
  if(!ready||!current)return;
+ if(stream){
+  const s=stream.items.find(i=>i.n===index);
+  paper.scrollTop=s.el.offsetTop+clamp(p,0,count-1)*paper.clientHeight;
+  reportScroll(stream,true);return
+ }
  if(current.fixed)anchor=0;
- const from=page;meter();page=clamp(p,0,count-1);
+ const from=page;page=clamp(p,0,count-1);
  animate=animate&&pref.turnStyle!=='instant'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
  finishTurn();
- const leaf=animate&&from!==page&&(pref.turnStyle==='vertical'||pref.turnStyle==='curl');
+ const leaf=animate&&from!==page&&pref.turnStyle==='curl';
  if(leaf)animate=false;
  if(anchor===undefined&&from===page&&current.chapter===index)anchor=current.offset;
  if(anchor==null)anchor=firstOffset(page);
- pages.style.transition=animate?'transform 200ms cubic-bezier(.18,.7,.2,1)':'none';
- pages.style.transform='translateX('+(-page*stride)+'px)';
+ pages.style.transition=animate?'transform 185ms cubic-bezier(.2,.76,.26,1)':'none';
+ pages.style.transform='translate3d('+(-page*stride)+'px,0,0)';
  if(leaf)animateSheet(from,page);
  Object.assign(current,{chapter:index,offset:anchor,lastChapter:list[index].title,progress:(index+(page+1)/count)/list.length});
- persist();idleAt=Date.now();meter();footer()
+ deferSave();idleAt=Date.now();if(!lastTick)meter();footer()
 }
 function turn(d){
  if(!ready||!current)return;
+ if(stream){scrollByScreen(d);return}
  if(page+d>=0&&page+d<count)showPage(page+d);
  else if(list[index+d])loadChapter(index+d,d<0?-1:0);
  else{showPage(page);toast(d>0?'已读至目录末尾':'已是第一页')}
@@ -197,11 +349,12 @@ function turn(d){
 actions.jump=(n,off)=>loadChapter(+n,+off||0);
 let touch=null,skipTap=0;
 reader.addEventListener('touchstart',e=>{
+ touch=null;if(stream&&menu.hidden)return;
  if(!ready||e.target.closest('button,input')||e.touches.length!==1)return;
  let t=e.touches[0];touch={x:t.clientX,y:t.clientY}
 },{passive:true});
 reader.addEventListener('touchmove',e=>{
- if(!touch||!menu.hidden||!ready)return;
+ if(!touch||!menu.hidden||!ready||stream)return;
  let dx=e.touches[0].clientX-touch.x,dy=e.touches[0].clientY-touch.y;
  if((!pref.turnStyle||pref.turnStyle==='smooth')&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&Math.abs(dx)>Math.abs(dy)){pages.style.transition='none';pages.style.transform='translate3d('+(-page*stride+dx)+'px,0,0)'}
 },{passive:true});
@@ -210,11 +363,10 @@ reader.addEventListener('touchend',e=>{
  let t=e.changedTouches[0],dx=t.clientX-a.x,dy=t.clientY-a.y;if(Math.max(Math.abs(dx),Math.abs(dy))<12){if(menu.hidden)showPage(page,false);return}
  if(e.cancelable)e.preventDefault();skipTap=Date.now()+300;
  if(!menu.hidden){if(dy< -45)settings();else if(dy>45)showMenu(false);return}
- if(pref.turnStyle==='vertical'){if(Math.abs(dy)>Math.abs(dx)&&Math.abs(dy)>38)turn(dy<0?1:-1);return}
  if(Math.abs(dx)>Math.abs(dy)&&Math.abs(dx)>44)turn(dx<0?1:-1);
  else{showPage(page);if(dy< -52)showMenu(true);else if(a.y<innerHeight*.32&&dy>88)exitBook()}
 },{passive:false});
-reader.addEventListener('touchcancel',()=>{touch=null;if(ready)showPage(page)});
+reader.addEventListener('touchcancel',()=>{touch=null;if(ready&&!stream)showPage(page)});
 reader.addEventListener('click',e=>{
  if(!ready||Date.now()<skipTap||e.target.closest('button,input,.controls'))return;
  if(!menu.hidden){if(e.target===menu)showMenu(false);return}
@@ -282,7 +434,7 @@ function toc(mode='0'){
 actions.toc=toc;
 actions.delmark=i=>{marks().splice(+i,1);persist();footer();showMenu(true);toc('1')};
 let optionTab=0;
-const turnOptions=[['instant','无动画'],['smooth','平滑'],['curl','仿真'],['vertical','上下滑动']];
+const turnOptions=[['instant','无动画'],['smooth','平滑'],['curl','仿真'],['vertical','上下滚动']];
 function optionRow(key,title){
  return '<label class="line">'+title+'<input type="checkbox" id="'+(key==='pinned'?'pinNav':key)+'" data-switch="'+key+'" '+(pref[key]?'checked':'')+'></label>'
 }
@@ -308,7 +460,7 @@ function settings(){
   [['size','字号',14,32,1],['weight','字重',0,5,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2]].map(optionsRange).join('')
  }else if(optionTab===1){
   html='<div class="optionTabs turns">'+turnOptions.map(([k,t])=>btn('effect:'+k,ic(k)+'<span>'+t+'</span>','turnChoice '+((pref.turnStyle||'smooth')===k?'chosen':''))).join('')+'</div>'+
-  '<p class="sub">'+(pref.turnStyle==='vertical'?'上滑下一页，下滑上一页。':'左滑下一页，右滑上一页。')+'轻点中间打开菜单。</p>'+
+  '<p class="sub">'+(pref.turnStyle==='vertical'?'上下连续滚动，松手后自然减速。':'左滑下一页，右滑上一页。')+'轻点中间打开菜单。</p>'+
   optionRow('bothNext','轻点左右两侧均翻到下一页')+optionRow('volume','音量键翻页')+'<p class="sub">音量减翻到下一页，音量加返回上一页。</p>'
  }else{
   html=optionRow('hideStatus','隐藏系统状态栏')+optionRow('extendCutout','扩展到刘海')+optionRow('pinned','常驻书名操作栏')+
@@ -359,7 +511,10 @@ function queueAdjustment(anchor,key){
 }
 actions.askReset=()=>popup('confirm','恢复默认阅读设置？',btn('default','恢复默认','primary wide'));
 actions.panel=k=>{optionTab=+k;settings()};
-actions.effect=k=>{pref.turnStyle=k;persist();settings()};
+actions.effect=k=>{
+ const change=(pref.turnStyle==='vertical')!==(k==='vertical');
+ pref.turnStyle=k;persist();settings();if(change)flow(current.offset)
+};
 actions.nudge=(k,d)=>{
  const slider=sheet.querySelector('[data-opt="'+k+'"]');if(+d>0)slider.stepUp();else slider.stepDown();slider.oninput()
 };

@@ -26,7 +26,7 @@ console.log('Testing packaged assets in',out);
   if(o.added)return JSON.stringify({duplicate:true});
   throw Error('invalid book')
  }
- if(op==='pick'){if(o.kind==='folder')return JSON.stringify({count:3,errors:0});if(o.kind==='book')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n'+'南山有云。\n'.repeat(110)+'第二章 暮\n青山苍苍。'});
+ if(op==='pick'){if(o.kind==='folder')return JSON.stringify({count:3,errors:0});if(o.kind==='book')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n'+'南山有云。\n'.repeat(110)+'第二章 暮\n'+'青山苍苍。\n'.repeat(60)});
  if(o.kind.endsWith('.jpg')){files[o.kind]=fs.readFileSync(pack+'/art/print2.png');return o.kind}}
  if(op==='get'||op==='search'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
  return ''
@@ -125,11 +125,30 @@ console.log('Testing packaged assets in',out);
  await p.locator('#extendCutout').check();await wait(220);
  assert.equal(await p.evaluate(()=>current.offset),position);await tap('dismiss');
  await p.locator('#menu').tap({position:{x:191,y:318}});await wait(210);
- const oldPage=await p.evaluate(()=>page);await p.touchscreen.tap(44,350);await wait(330);
- assert.equal(await p.evaluate(()=>page),oldPage+1);await p.evaluate(()=>volumeTurn(-1));await wait(350);assert.equal(await p.evaluate(()=>page),oldPage);
- for(let i=0;i<=6;i++)await phone.send("Input.dispatchTouchEvent",{type:i===0?"touchStart":"touchMove",touchPoints:[{x:181,y:420-i*25}]});
- await phone.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await wait(390);assert.equal(await p.evaluate(()=>page),oldPage+1);
- await p.evaluate(()=>{pref.turnStyle='curl';turn(-1)});await wait(480);assert.equal(await p.evaluate(()=>page),oldPage);
+ await p.waitForFunction(()=>stream&&stream.items.length>1);
+ const startY=await p.evaluate(()=>paper.scrollTop);
+ await p.touchscreen.tap(44,350);await wait(620);
+ assert(await p.evaluate(y=>paper.scrollTop>y+300,startY));
+ await p.evaluate(()=>volumeTurn(-1));await wait(620);
+ assert(await p.evaluate(y=>Math.abs(paper.scrollTop-y)<3,startY));
+ for(let i=0;i<=6;i++){
+  await phone.send("Input.dispatchTouchEvent",{type:i===0?"touchStart":"touchMove",touchPoints:[{x:181,y:420-i*25}]});
+  await wait(65)
+ }
+ await phone.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await wait(430);
+ const distance=await p.evaluate(y=>paper.scrollTop-y,startY);
+ console.log('Native scroll distance for a slow 150px swipe:',distance);
+ assert(distance>55&&distance<300);
+ await p.waitForSelector('section[data-chapter="1"]');
+ const mark=await p.evaluate(()=>current.offset);assert(mark>0);
+ await p.evaluate(()=>{paper.scrollTop=paper.scrollHeight});await wait(250);
+ assert(await p.evaluate(()=>index===1&&current.chapter===1));
+ await p.evaluate(()=>{paper.scrollTop=0});await wait(200);assert(await p.evaluate(()=>index===0));
+ await p.evaluate(async mark=>{await loadChapter(0,mark);life(false);life(true)},mark);
+ assert(await p.evaluate(()=>JSON.parse(localStorage.library).books[0].offset===current.offset));
+ await p.evaluate(async mark=>{pref.turnStyle='curl';await flow(mark)},mark);
+ const oldPage=await p.evaluate(()=>page);
+ await p.evaluate(()=>{turn(1);turn(-1)});await wait(470);
  const baseline=await p.locator('#paper').screenshot();
  const restored=await p.evaluate(async()=>{
   const original=current.offset;
@@ -142,7 +161,21 @@ console.log('Testing packaged assets in',out);
  });
  assert(restored);await wait(490);assert.equal(await p.locator('.paperLeaf').count(),0);
  assert(baseline.equals(await p.locator('#paper').screenshot()));
- await p.evaluate(()=>{pref.turnStyle='instant';turn(1);turn(-1)});assert.equal(await p.evaluate(()=>page),oldPage);
+ const writes=await p.evaluate(async()=>{
+  pref.turnStyle='instant';
+  await new Promise(resolve=>setTimeout(resolve,700));
+  const original=Storage.prototype.setItem;
+  let calls=0;
+  Storage.prototype.setItem=function(...args){calls++;return original.apply(this,args)};
+  try{
+   for(let i=0;i<30;i++)turn(i%2?-1:1);
+   const synchronous=calls;
+   await new Promise(resolve=>setTimeout(resolve,730));
+   return [synchronous,calls]
+  }finally{Storage.prototype.setItem=original}
+ });
+ assert.deepStrictEqual(writes,[0,1]);
+ assert.equal(await p.evaluate(()=>page),oldPage);
  await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
  await tap("panel:2");await p.locator('#hideStatus').uncheck();
  assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[false,false]);
@@ -215,7 +248,15 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(()=>current.progress===1&&current.chapter===1));
  await p.evaluate(()=>exitBook());await p.reload();await p.waitForSelector('.rail');
  await p.evaluate(()=>openBook(db.books[0]));await p.waitForFunction(()=>ready&&index===1);
- await p.evaluate(()=>exitBook());
+ await p.evaluate(async()=>{pref.turnStyle='vertical';await flow(0)});
+ await p.waitForFunction(()=>stream?.items.length===2);
+ assert(await p.evaluate(()=>paper.scrollTop>0&&index===1));
+ await p.evaluate(()=>{paper.scrollTop=0});await wait(310);
+ assert(await p.evaluate(()=>current.chapter===0));
+ await p.evaluate(()=>{paper.scrollTop=paper.scrollHeight});await wait(310);
+ assert(await p.evaluate(()=>current.chapter===1));
+ await p.evaluate(async()=>{pref.turnStyle='smooth';await flow(0);exitBook()});
+ console.log('PASS fixed page scroll in both directions');
  const initialCount=await p.evaluate(()=>db.books.length);
  await tap('add');await tap('folder');
  await p.waitForFunction(()=>!importing);

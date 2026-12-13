@@ -44,6 +44,21 @@ enum Resources {
         return Bundle.main.url(forResource:name,withExtension:ext)
     }
 }
+// Retain only the last decoded directory, keyed by the actual file revision.
+private actor RecentDirectory {
+    static let shared=RecentDirectory()
+    private var entry:(URL,Date,Int,[Chapter])?
+    func read(_ url:URL)throws->[Chapter] {
+        let stamp=try url.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey])
+        if let (path,date,size,chapters)=entry,path==url,date==stamp.contentModificationDate,size==stamp.fileSize {return chapters}
+        let chapters=try Disk.read([Chapter].self,url)
+        entry=nil
+        if let date=stamp.contentModificationDate,let size=stamp.fileSize,size<=8_000_000 {
+            entry=(url,date,size,chapters)
+        }
+        return chapters
+    }
+}
 enum Disk {
     static let folder:URL = {
         #if os(macOS)
@@ -62,7 +77,7 @@ enum Disk {
     }
     static func load(_ book:Book) async throws -> [Chapter] {
         let url = folder.appendingPathComponent(book.dataID)
-        let result = try read([Chapter].self,url)
+        let result = try await RecentDirectory.shared.read(url)
         guard !result.isEmpty else { throw Issue("找不到章节") }
         return result
     }
@@ -74,10 +89,12 @@ enum Disk {
         var books: [Book] = []
     }
     @ObservationIgnored private var delayedRecord:Task<Void,Never>?
+    @ObservationIgnored private let writes=DispatchQueue(label:"reader.library.save",qos:.utility)
     @ObservationIgnored private var recording=false
     var state = State() { didSet { if !recording { persist() } } }
     func flushPosition() {
-        if delayedRecord != nil { persist() }
+        if delayedRecord != nil { persist(background:true) }
+        writes.sync {}
     }
     var message: String?
     var current:Book?
@@ -115,14 +132,29 @@ enum Disk {
             catch { writable = false; message = "书架读取失败，已暂停写入以保护原数据。" }
         }
     }
-    private func persist() {
+    private func persist(background:Bool=false) {
         delayedRecord?.cancel(); delayedRecord=nil
         guard writable else { return }
-        do { try Disk.save(state,"library.json") } catch { message = error.localizedDescription }
+        let snapshot=state
+        if background {
+            writes.async { [weak self] in
+                do { try Disk.save(snapshot,"library.json") }
+                catch {
+                    let reason=error.localizedDescription
+                    Task { @MainActor [weak self] in self?.message=reason }
+                }
+            }
+        }else{
+            do { try writes.sync { try Disk.save(snapshot,"library.json") } }
+            catch { message=error.localizedDescription }
+        }
     }
     func open(_ book:Book) {
         guard let idx = state.books.firstIndex(where:{$0.id == book.id}) else { return }
+        recording=true
         state.books[idx].lastOpened = Date()
+        recording=false
+        persist(background:true)
         current = state.books[idx]
     }
     func record(_ book:Book, chapter:Int, offset:Int, progress:Double) {
@@ -142,7 +174,7 @@ enum Disk {
         delayedRecord?.cancel()
         delayedRecord=Task { [weak self] in
             do { try await Task.sleep(for:.milliseconds(850)) } catch { return }
-            self?.persist()
+            self?.persist(background:true)
         }
     }
     func store(_ book:Book,_ chapters:[Chapter]) throws {
@@ -283,7 +315,7 @@ extension Library {
             var urls=[URL](),errors=0
             let keys:[URLResourceKey]=[.isRegularFileKey,.isSymbolicLinkKey]
             guard let it=FileManager.default.enumerator(at:folder,includingPropertiesForKeys:keys,options:[.skipsHiddenFiles,.skipsPackageDescendants],errorHandler:{ _,_ in errors+=1;return true }) else { return ([],1) }
-            for case let url as URL in it {
+            while let url=it.nextObject() as? URL {
                 guard LocalFile.bookExtensions.contains(url.pathExtension.lowercased()) else {continue}
                 guard let v=try? url.resourceValues(forKeys:Set(keys)) else {errors+=1;continue}
                 if v.isRegularFile==true && v.isSymbolicLink != true { urls.append(url) }
