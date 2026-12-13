@@ -17,11 +17,9 @@ mkdir -p "$work"/{classes,dex,signer,pack/assets/art}
 assets="$work/pack/assets"
 cp assets/{core.js,books.js,awards.js,main.js,read.js,index.html,style.css} "$assets/"
 cp ../Reader/Art/print[0-6].png "$assets/art/"
-cp ../Reader/NotoSerifSC-Regular.otf "$assets/song.otf"
-cp ../Reader/LICENSE "$assets/OFL.txt"
 "$aapt" compile --dir res -o "$work/res.zip"
 "$aapt" link -I "$api" --manifest AndroidManifest.xml -o "$work/pack/app.apk" "$work/res.zip"
-javac --release 8 -encoding UTF-8 -classpath "$api" -d "$work/classes" src/ReaderActivity.java
+javac --release 8 -encoding UTF-8 -classpath "$api" -d "$work/classes" src/ReaderActivity.java src/BookIndex.java
 args=(--lib "$api" --min-api 26 --output "$work/dex" "$work"/classes/org/jianshan/reader/open/*.class)
 if [[ "$d8" == *.jar ]]; then
   java -cp "$d8" com.android.tools.r8.D8 "${args[@]}"

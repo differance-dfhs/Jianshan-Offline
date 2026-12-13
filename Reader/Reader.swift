@@ -412,7 +412,8 @@ struct Reader:View {
                 try Task.checkCancellation()
                 fixedImage=rendered;record();return
             }
-            let value = chapters[index].text
+            let item=chapters[index],target=book
+            let value = try await Task.detached { try LocalFile.body(target,item) }.value
             try Task.checkCancellation()
             bodyText = value
             version += 1
@@ -435,6 +436,10 @@ extension Typography {
               var result = try? JSONDecoder().decode(Self.self,from:data) else { return Self() }
         // Older settings derived paragraph spacing from the line spacing.
         if result.paragraphGap==nil { result.paragraphGap=result.spacing+4 }
+        if result.fontSchema == nil {
+            result.font=max(0,result.font-1)
+            result.fontSchema=2
+        }
         return result
     }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self),forKey:"type") }
@@ -583,7 +588,12 @@ struct ReaderContents:View {
         }.background(alignment:.top) {
             LinearGradient(colors:[ink.opacity(0.085),.clear],startPoint:.topLeading,endPoint:.bottom).frame(height:200)
         }.background(paper).buttonStyle(.plain)
-        .presentationDragIndicator(.visible)
+        .overlay(alignment:.top) {
+            Capsule().fill(.primary.opacity(scheme == .dark ? 0.30:0.18))
+                .frame(width:32,height:3.5).padding(.top,10)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .presentationDragIndicator(.hidden)
         #if os(macOS)
         .frame(width:384,height:610)
         #endif

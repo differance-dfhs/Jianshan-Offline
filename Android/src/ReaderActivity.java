@@ -316,16 +316,32 @@ public final class ReaderActivity extends Activity {
                 }catch(IllegalArgumentException ignored){}
             });
         }
+        @JavascriptInterface public String wordBytes(String key,int start)throws IOException{
+            if(!key.matches("[a-f0-9]{32}")||start<0||start%131072!=0)return "";
+            try(RandomAccessFile f=new RandomAccessFile(new File(getFilesDir(),key+".word"),"r")){
+                if(start>=f.length())return "";
+                byte[] chunk=new byte[(int)Math.min(131072L,f.length()-start)];
+                f.seek(start);f.readFully(chunk);
+                return android.util.Base64.encodeToString(chunk,android.util.Base64.NO_WRAP);
+            }
+        }
         @JavascriptInterface public void call(int id,String op,String raw){
             if(op.equals("pick")){runOnUiThread(()->choose(id,raw));return;}
             disk.execute(()->{
                 try{
                     JSONObject o=new JSONObject(raw);String k=o.optString("key"),r="";
                     switch(op){
+                        case "finishImport":r=finishImport(k,o);break;
+                        case "section":
+                            if(!k.matches("[a-f0-9]{32}"))throw new IOException("无效书籍");
+                            r=new BookIndex(new File(getFilesDir(),k+".body")).read(o.getLong("start"),o.getInt("length"));break;
                         case "discard":
                             if(!k.matches("[a-z0-9]{1,65}"))throw new IOException("无效书籍");
                             file("b"+k+"_0_toc.json").delete();
                             new File(getFilesDir(),k+".pages").delete();
+                            new File(getFilesDir(),k+".body").delete();
+                            new File(getFilesDir(),k+".import").delete();
+                            new File(getFilesDir(),k+".word").delete();
                             break;
                         case "write":save(k,o.getString("value").getBytes(StandardCharsets.UTF_8));break;
                         case "erase":file(k).delete();break;
@@ -389,8 +405,8 @@ public final class ReaderActivity extends Activity {
     }
 
     private static final String IMAGES=".*\\.(jpg|jpeg|png|webp|bmp|gif)";
-    private static final String PACKS="epub|zip|fbz|odt|ods|odp|ott|docx|docm|dotx|pptx|pptm|ppsx|xlsx|xlsm|cbz";
-    private static final int TEXT_LIMIT=16000000;
+    private static final String PACKS="epub|epubd|equb|zip|fbz|odt|ods|odp|ott|docx|docm|dotx|pptx|pptm|ppsx|xlsx|xlsm|cbz";
+    private static final int TEXT_LIMIT=24000000;
     private static final int FILE_LIMIT=150000000;
 
     // No archive paths are ever used as local filenames.
@@ -407,22 +423,62 @@ public final class ReaderActivity extends Activity {
         Collections.sort(names,numeric::compare);
         return names;
     }
+    private static JSONArray sections(List<BookIndex.Part> list)throws JSONException{
+        JSONArray result=new JSONArray();
+        for(BookIndex.Part p:list)result.put(new JSONObject().put("title",p.title).put("start",p.start).put("length",p.length));
+        return result;
+    }
+    private String finishImport(String id,JSONObject o)throws Exception{
+        if(!id.matches("[a-f0-9]{32}"))throw new IOException("无效书籍");
+        File source=new File(getFilesDir(),id+".import");
+        String key="cover"+id+".jpg";
+        new File(getFilesDir(),id+".word").delete();
+        if(!source.exists()){
+            String encoded=o.optString("embedded");
+            if(encoded.isEmpty()||encoded.length()>8500000)return "";
+            try{image(key,android.util.Base64.decode(encoded,android.util.Base64.DEFAULT));return key;}
+            catch(Exception ignored){return "";}
+        }
+        try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(source)){
+            if(o.optBoolean("imageOnly")){
+                int count=images(zip).size();
+                if(count<1||!source.renameTo(new File(getFilesDir(),id+".pages")))throw new IOException("图册无法保存");
+                byte[] first=page(new String[]{"page",id,"0"});
+                try{image(key,first);}catch(Exception ignored){return "";}
+                return key;
+            }
+            JSONArray covers=o.optJSONArray("covers");
+            if(covers!=null)for(int i=0;i<Math.min(12,covers.length());i++){
+                java.util.zip.ZipEntry e=zip.getEntry(covers.getString(i));
+                if(e==null||e.getSize()>24000000)continue;
+                try{image(key,bytes(zip.getInputStream(e),24000000));return key;}catch(Exception ignored){}
+            }
+            return "";
+        }finally{source.delete();}
+    }
     JSONObject importBook(Uri uri)throws Exception{
         String name=null;
         try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
             if(c!=null&&c.moveToFirst())name=c.getString(0);
         }
-        if(name==null||!name.contains("."))throw new IOException("请选择带有文件扩展名的书籍");
+        if(name==null)name="本地书籍";
+        if(!name.contains(".")||!name.toLowerCase(Locale.ROOT).matches(".*\\.(epub|epubd|equb|zip|docx?|cbz|pdf)")){
+            try(DataInputStream probe=new DataInputStream(getContentResolver().openInputStream(uri))){
+                if(probe.readInt()==0x504b0304&&!name.toLowerCase(Locale.ROOT).matches(".*\\.("+PACKS+")"))name+=".zip";
+            }catch(IOException ignored){}
+        }
         String ext=name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
         String key=UUID.randomUUID().toString().replace("-","");
         JSONObject f=new JSONObject().put("name",name).put("id",key);
         boolean pack=ext.matches(PACKS);
-        if(!pack&&!ext.equals("pdf")&&!name.toLowerCase(Locale.ROOT).matches(IMAGES)){
+        boolean text=ext.matches("txt|text|md|markdown|rst|log|csv|tsv|html|htm|xhtml");
+        if(!pack&&!text&&!ext.equals("doc")&&!ext.equals("pdf")&&!name.toLowerCase(Locale.ROOT).matches(IMAGES)){
             byte[] b=bytes(getContentResolver().openInputStream(uri),TEXT_LIMIT);
             if(ext.matches("mobi|azw|azw3|prc|pdb"))return f.put("binary",android.util.Base64.encodeToString(b,android.util.Base64.NO_WRAP));
             return f.put("text",decode(b));
         }
-        File file=new File(getFilesDir(),key+".pages");
+        File file=new File(getFilesDir(),key+".pages"),body=new File(getFilesDir(),key+".body");
+        BookIndex index=new BookIndex(body);
         boolean keep=false;
         try{
             try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(file)){
@@ -431,6 +487,20 @@ public final class ReaderActivity extends Activity {
                 while((n=in.read(buf))!=-1){
                     if((len+=n)>FILE_LIMIT)throw new IOException("请选择 150 MB 以内的文档");
                     out.write(buf,0,n);
+                }
+            }
+            if(text){
+                if(file.length()<=2000000)return f.put("text",decode(bytes(new FileInputStream(file),2000000)));
+                JSONArray parts=sections(index.append(new FileInputStream(file),ext.matches("x?html?"),"正文",FILE_LIMIT));
+                if(parts.length()==0)throw new IOException("未找到正文");
+                return f.put("chapters",parts);
+            }
+            if(ext.equals("doc")){
+                try(DataInputStream in=new DataInputStream(new FileInputStream(file))){pack=in.readInt()==0x504b0304;}
+                if(!pack){
+                    f.put("wordSize",file.length());
+                    if(!file.renameTo(new File(getFilesDir(),key+".word")))throw new IOException("文档暂存失败");
+                    return f;
                 }
             }
             int count=1;
@@ -442,29 +512,43 @@ public final class ReaderActivity extends Activity {
             }else if(pack){
                 try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(file)){
                     if(zip.size()>10000)throw new IOException("压缩包内文件过多");
-                    JSONObject content=new JSONObject();
-                    int remaining=TEXT_LIMIT;
+                    JSONObject content=new JSONObject(),large=new JSONObject();
+                    long remaining=180000000,inline=0;
                     Enumeration<? extends java.util.zip.ZipEntry> it=zip.entries();
                     while(!ext.equals("cbz")&&it.hasMoreElements()){
                         java.util.zip.ZipEntry e=it.nextElement();String n=e.getName();
-                        if(e.isDirectory()||n.startsWith("__MACOSX/")||!n.toLowerCase(Locale.ROOT).matches(".*\\.(xml|opf|x?html?|txt|fb2|md|markdown)"))continue;
-                        if(n.equals("META-INF/encryption.xml"))throw new IOException("暂不支持加密文档");
-                        if(content.has(n)||e.getSize()>remaining)throw new IOException("压缩包异常或正文超过 16 MB");
-                        byte[] data=bytes(zip.getInputStream(e),remaining);
-                        remaining-=data.length;
-                        content.put(n,decode(data));
+                        if(e.isDirectory()||n.startsWith("__MACOSX/")||!n.toLowerCase(Locale.ROOT).matches(".*\\.(xml|opf|x?html?|txt|fb2|md|markdown|svg|rels)"))continue;
+                        if(n.endsWith(".rels")&&!n.equals("word/_rels/document.xml.rels"))continue;
+                        long size=e.getSize();
+                        if(content.has(n)||large.has(n)||size<0||(remaining-=size)<0)throw new IOException("压缩包异常或解压后过大");
+                        boolean section=n.equals("word/document.xml")||((ext.startsWith("epub")||ext.equals("equb")||ext.equals("zip"))&&n.toLowerCase(Locale.ROOT).matches(".*\\.(x?html?|xht)"));
+                        if(section&&(size>2000000||inline+size>6000000)){
+                            large.put(n,sections(index.append(zip.getInputStream(e),true,new File(n).getName(),(int)size)));
+                        }else{
+                            if((inline+=size)>TEXT_LIMIT)throw new IOException("文档结构过大，请转换为 PDF");
+                            content.put(n,decode(bytes(zip.getInputStream(e),(int)size)));
+                        }
                     }
-                    if(!ext.equals("cbz")&&(!ext.equals("zip")||content.length()>0))return f.put("files",content);
+                    if(!ext.equals("cbz")&&(!ext.equals("zip")||content.length()+large.length()>0)){
+                        List<String> pictures=images(zip);
+                        if(!pictures.isEmpty()&&!file.renameTo(new File(getFilesDir(),key+".import")))throw new IOException("文档暂存失败");
+                        return f.put("files",content).put("sections",large).put("images",new JSONArray(pictures));
+                    }
                     count=images(zip).size();
                 }
             }
             if(count<1||count>10000)throw new IOException("未找到可读页面或页数超过限制");
-            page(new String[]{"page",key,"0"});
+            byte[] first=page(new String[]{"page",key,"0"});
+            try{image("cover"+key+".jpg",first);f.put("autoPhoto","cover"+key+".jpg");}catch(Exception ignored){}
             JSONArray toc=new JSONArray();
             for(int i=1;i<=count;i++)toc.put(new JSONObject().put("title","第 "+i+" 页"));
             keep=true;
             return f.put("fixed",true).put("chapters",toc);
-        }catch(SecurityException e){throw new IOException("文档已加密或无权访问");}
+        }catch(Exception e){
+            body.delete();new File(getFilesDir(),key+".import").delete();
+            if(e instanceof SecurityException)throw new IOException("文档已加密或无权访问");
+            throw e;
+        }
         finally{if(!keep)file.delete();}
     }
     synchronized byte[] page(String[] parts)throws Exception{

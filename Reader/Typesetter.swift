@@ -11,8 +11,7 @@ enum ReadingFonts {
         var file:String?=nil
     }
     static let standard=[
-        Face(name:"思源宋体",postscript:"NotoSerifSC-Regular"),
-        Face(name:"苹方",postscript:"PingFangSC-Regular"),
+        Face(name:"系统字体",postscript:"PingFangSC-Regular"),
         Face(name:"苹方中黑",postscript:"PingFangSC-Medium"),
     ]
     static var directory:URL {
@@ -83,6 +82,8 @@ enum Paper: Int, CaseIterable, Codable {
 }
 struct Typography: Equatable, Codable {
     var font = 0
+    var fontSchema:Int? = 2
+    var weight:Double? = 0
     var size:Double = 19
     var kern:Double = 0.5
     var spacing:Double = 9
@@ -132,6 +133,7 @@ struct Typesetter {
         let lines = body.split(separator:"\n").map { String($0).clean }.filter { !$0.isEmpty }
         data.append(NSAttributedString(string:lines.joined(separator:"\n"),attributes:[
             .font:CTFontCreateWithName(family as CFString,style.size,nil),.kern:style.kern,
+            .strokeWidth:-min(5,max(0,style.weight ?? 0))*0.56,
             .paragraphStyle:paragraph,.foregroundColor:color]))
         content = data
         let framesetter = CTFramesetterCreateWithAttributedString(data)
@@ -589,6 +591,7 @@ struct ReadingOptions:View {
             }
             VStack(spacing:4) {
                 row("字号",$style.size,14...32,1)
+                row("字重",Binding(get:{ style.weight ?? 0 },set:{ style.weight=$0 }),0...5,1)
                 row("行距",$style.spacing,2...18,1)
                 row("段距",Binding(get:{ style.paragraphGap ?? 13 },set:{ style.paragraphGap=$0 }),0...36,1)
                 row("字距",$style.kern,0...4,0.5)

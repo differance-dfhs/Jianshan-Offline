@@ -11,7 +11,7 @@ const files = fs.existsSync(".git")
 const expectedJSON = ["Reader/Assets.xcassets/Contents.json","Reader/Assets.xcassets/AppIcon.appiconset/Contents.json"];
 const read = f => fs.readFileSync(f,"utf8");
 assert.deepEqual(files.filter(f=>/\.json$/i.test(f)).sort(),expectedJSON.sort(),"Unexpected JSON files");
-assert.deepEqual(files.filter(f=>/\.(tt[cf]|otf|woff2?)$/i.test(f)),["Reader/NotoSerifSC-Regular.otf"]);
+assert.deepEqual(files.filter(f=>/\.(tt[cf]|ot[cf]|woff2?)$/i.test(f)),[]);
 for (const f of files) {
   assert(!fs.lstatSync(f).isSymbolicLink(),"Unexpected symlink: "+f);
   assert(!/(^|\/)(\.env.*|build|xcuserdata|\.swiftpm|node_modules|local\.properties)(\/|$)|\.(ipa|apk|aab|p8|p12|pem|key|jks|pass|keystore|mobileprovision|zip|db|sqlite|log)$/i.test(f),f);
@@ -49,17 +49,15 @@ const web = ["core.js","main.js","books.js","read.js","awards.js","index.html","
 assert.deepEqual(files.filter(f=>f.startsWith("Android/assets/")).sort(),web.map(f=>"Android/assets/"+f).sort());
 assert.deepEqual(files.filter(f=>f.startsWith("Reader/") && !f.endsWith(".swift")).sort(),[
   ...expectedJSON, "Reader/Assets.xcassets/AppIcon.appiconset/Icon.png",
-  "Reader/LICENSE", "Reader/NotoSerifSC-Regular.otf",
   ...art.map(f=>"Reader/Art/"+path.basename(f))
 ].sort());
 if (apk) {
   const assets = new Map([
     ...web.map(f=>["assets/"+f,"Android/assets/"+f]),
     ...art.map(f=>["assets/"+f,"Reader/Art/"+path.basename(f)]),
-    ["assets/song.otf","Reader/NotoSerifSC-Regular.otf"],
-    ["assets/OFL.txt","Reader/LICENSE"]
   ]);
   const entries = execFileSync("unzip",["-Z1",apk],{encoding:"utf8"}).split(/\r?\n/);
+  assert(!entries.some(f=>/\.(tt[cf]|ot[cf]|woff2?)$/i.test(f)),"Font in APK");
   assert.deepEqual(entries.filter(f=>f.startsWith("assets/")&&!f.endsWith("/")).sort(),
     [...assets.keys()].sort(),"Unexpected APK assets");
   for (const [name,file] of assets) {
@@ -68,4 +66,4 @@ if (apk) {
   }
   console.log("APK matches all",assets.size,"public assets.");
 }
-console.log("Public tree OK:",files.length,"files, zero books, zero sources, one open font.");
+console.log("Public tree OK:",files.length,"files, zero books, zero sources, zero bundled fonts.");

@@ -1,6 +1,6 @@
 'use strict';
 const papers=[['明亮','#ffffff','#262829'],['书纸','#f6f0e3','#352f28'],['雾灰','#e6eaec','#253137'],['浅青','#e0ede6','#24392d'],['夜间','#191b1f','#bfc2c7']];
-const fonts=[['思源宋体','Song'],['系统字体','sans-serif'] ];
+const fonts=[['系统字体','sans-serif']];
 const pages=$('pages'),paper=$('paper'),running=$('running'),folio=$('folio');
 let list=[],index=0,page=0,count=1,stride=0,nodes=[],bookText='',loading=false,ready=false,turnID=0,flowID=0,idleAt=0,lastTick=0;
 let controlState='';
@@ -92,7 +92,8 @@ async function loadChapter(n,offset=0){
   index=n;pages.style.columnWidth='auto';pages.replaceChildren(img);
   ready=true;loading=false;showPage(0,false,0);return
  }
- const txt=list[n].text;
+ const item=list[n],txt=item.start==null?item.text:await host('section',{key:current.id,start:item.start,length:item.length});
+ if(v!==turnID)return;
  index=n;const data=txt.split(/\r\n|\n|\r/).map(t=>t.trim()).filter(Boolean);
  if(!data.length)throw Error('正文为空');bookText=data.join('');
  pages.innerHTML='<h2>'+esc(list[index].title)+'</h2>'+data.map(t=>'<p>'+esc(t)+'</p>').join('');
@@ -112,6 +113,7 @@ async function flow(offset){
  pages.style.setProperty('--paragraph-gap',pref.paragraphGap+'px');
  pages.style.setProperty('--rule-gap',Math.min(58,Math.round(paper.clientHeight*.075))+'px');
  // Preserve the requested leading independently of viewport and system bar changes.
+ pages.style.setProperty('--body-ink',clamp(pref.weight||0,0,5)*.0056+'em');
  const size=Number(pref.size)||19,spacing=Number(pref.spacing??9);
  const height=size+Math.max(6,Math.round(size*.30))+spacing;
  Object.assign(pages.style,{fontSize:size+'px',lineHeight:height+'px',fontFamily:font+', serif',letterSpacing:pref.track+'px',columnWidth:w+'px',transform:'none',transition:'none'});
@@ -248,11 +250,23 @@ function toc(mode='0'){
  let saved=mode==='1',flagged=new Set(marks().map(markChapter)),bar=`<div class="seg">${btn('toc:0','目录  '+list.length,saved?'':'on')}${btn('toc:1','书签  '+marks().length,saved?'on':'')}</div>`;
  const header=`<div class="flex">${cover(current,40)}<div class="grow"><h3 class="cut">${esc(current.title)}</h3><small>${esc(current.author)}</small></div></div>`;
  let html=saved?marks().map((m,i)=>{
- let n=markChapter(m);return `<div class="line">${btn('jump:'+n+':'+m.offset,`<h3 class="cut">${esc(m.title)}</h3><div class="sub clamp" style="font-family:Song;margin:8px 0">${esc(m.quote)}</div><small>${n<0?'当前书源没有此章节':'标记时 · 第 '+m.page+' 页'}</small>`,'grow')}${ico('delmark:'+i,'mark','移除书签','flag')}</div>`
+ let n=markChapter(m);return `<div class="line">${btn('jump:'+n+':'+m.offset,`<h3 class="cut">${esc(m.title)}</h3><div class="sub clamp" style="font-family:serif;margin:8px 0">${esc(m.quote)}</div><small>${n<0?'当前版本未找到此章':'标记时 · 第 '+m.page+' 页'}</small>`,'grow')}${ico('delmark:'+i,'mark','移除书签','flag')}</div>`
  }).join('')||empty('轻点阅读菜单右上角的书签，留住这一页'):
  list.map((c,i)=>btn('jump:'+i,`<span class="idx">${String(i+1).padStart(2,'0')}</span><span class="grow">${esc(c.title)}</span>${flagged.has(i)?'<span class="flag">'+ic('mark')+'</span>':''}`,'line toc '+(index===i?'selected':''))).join('');
  if(!saved&&list.length>1)bar+=`<div class="scrub glass"><div class="flex space"><b id="scrubTitle" class="cut"></b><small id="scrubN"></small></div><input type="range" id="scrubber" min="0" max="${list.length-1}" value="${index}" step="1" aria-label="快速定位章节"></div>`;
  popup('toc',header,html,bar);
+ sheet.classList.add('tocSheet');
+ const grip=document.createElement('div');grip.className='tocGrip';grip.setAttribute('aria-hidden','true');
+ sheet.querySelector('.sticky').prepend(grip);
+ let startY=null;
+ grip.onpointerdown=e=>{startY=e.clientY;grip.setPointerCapture(e.pointerId)};
+ grip.onpointermove=e=>{if(startY!=null)sheet.style.transform='translateY('+Math.max(0,e.clientY-startY)+'px)'};
+ grip.onlostpointercapture=grip.onpointercancel=()=>{startY=null;sheet.style.transform=''};
+ grip.onpointerup=e=>{
+  const dismiss=startY!=null&&e.clientY-startY>56;
+  startY=null;sheet.style.transform='';
+  if(dismiss)closeSheet()
+ };
  if($('scrubber')){
   const slide=$('scrubber');
   const reveal=()=>{
@@ -291,7 +305,7 @@ function settings(){
  let html;
  if(optionTab===0){
   html=btn('fonts','正文字体<span class="cut" style="font-family:'+fonts[pref.font][1]+'">'+esc(fonts[pref.font][0])+'</span>'+ic('next'),'fontChoice glass')+
-  [['size','字号',14,32,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2]].map(optionsRange).join('')
+  [['size','字号',14,32,1],['weight','字重',0,5,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2]].map(optionsRange).join('')
  }else if(optionTab===1){
   html='<div class="optionTabs turns">'+turnOptions.map(([k,t])=>btn('effect:'+k,ic(k)+'<span>'+t+'</span>','turnChoice '+((pref.turnStyle||'smooth')===k?'chosen':''))).join('')+'</div>'+
   '<p class="sub">'+(pref.turnStyle==='vertical'?'上滑下一页，下滑上一页。':'左滑下一页，右滑上一页。')+'轻点中间打开菜单。</p>'+
@@ -331,6 +345,9 @@ function settings(){
 // Reflow at most once per frame. Never resize the native window for typography.
 let adjustmentFrame=0;
 function queueAdjustment(anchor,key){
+ if(key==='weight'){
+  pages.style.setProperty('--body-ink',clamp(pref.weight,0,5)*.0056+'em');persist();return
+ }
  if(key==='edge')reader.style.setProperty('--edge',pref.edge+'px');
  if(key==='opacity'){persist();appearance();return}
  if(adjustmentFrame)return;

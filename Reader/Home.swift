@@ -171,7 +171,7 @@ private struct BookPage<Art:View,Content:View,Actions:View>:View {
                                 .shadow(color:.black.opacity(night ? 0.46:0.23),radius:15,x:0,y:12)
                                 .padding(.top,52).padding(.bottom,27)
                                 .frame(maxWidth:.infinity)
-                            Text(title).font(.custom("NotoSerifSC-Regular",size:27,relativeTo:.title))
+                            Text(title).font(.system(size:27,design:.serif))
                                 .fontWeight(.semibold).multilineTextAlignment(.center).padding(.horizontal,24)
                                 .accessibilityAddTraits(.isHeader)
                             if !author.isEmpty {
@@ -373,7 +373,7 @@ struct BookDetails:View {
             }
             if !notice.isEmpty { Text(notice).foregroundStyle(.secondary).font(.subheadline) }
         } actions:{
-                BookAction(title:"更换封面",icon:"photo") { coverOptions=true }.disabled(working)
+                BookAction(title:book.coverFile == nil ? "添加封面":"更换封面",icon:"photo") { coverOptions=true }.disabled(working)
             BookAction(title:library.current == nil ? (book.progress == nil ? "开始阅读":"继续阅读"):"返回阅读",icon:"book",primary:true) {
                 if library.current==nil { onRead?(book) }
                 dismiss()
@@ -382,7 +382,7 @@ struct BookDetails:View {
         .confirmationDialog("更换封面",isPresented:$coverOptions,titleVisibility:.visible) {
             Button("从相册选取") { showPhotos=true }
             Button("从文件中选取") { picking=true }
-            if book.coverFile != nil { Button("恢复默认") { updateCover(nil) } }
+            if book.coverFile != book.originalCover { Button("恢复原封面") { updateCover(book.originalCover) } }
         }
         .interactiveDismissDisabled(working)
         .photosPicker(isPresented:$showPhotos,selection:$photo,matching:.images)

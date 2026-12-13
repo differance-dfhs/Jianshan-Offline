@@ -38,3 +38,30 @@ for(const ext of ['mobi','azw','azw3','prc','pdb'])check(ext,'',{},file.toString
 file.writeUInt16BE(1,112);assert.throws(()=>parseBook({name:'locked.mobi',binary:file.toString('base64')}));
 for(const name of ['broken.epub','bad.txt','rules.json','old.doc'])assert.throws(()=>parseBook({name}));
 console.log('PASS',checked.size,'extensions, chapter order, metadata and invalid input');
+
+const pictures=['OPS/img/logo.png','OPS/img/sun rise.png','OPS/img/text.jpg'];
+for(const ext of ['epub','epubd','equb','zip']){
+ const files={
+  'META-INF/container.xml':'<rootfile full-path="OPS/content.opf"/>',
+  'OPS/content.opf':'<package><manifest><item id="a" href="body/ch.xhtml"/><item id="c" properties="cover-image" href="img/sun%20rise.png"/></manifest><spine><itemref idref="a"/></spine></package>',
+  'OPS/body/ch.xhtml':'<body><img src="../img/text.jpg"/><p>山间小径</p></body>'
+ };
+ const parse=()=>parseBook({name:'test.'+ext,files,images:pictures});
+ assert.equal(parse().covers[0],pictures[1]);
+ assert.equal(parse().chapters[0].text,'山间小径');
+ files['OPS/content.opf']=files['OPS/content.opf'].replace('properties="cover-image"','').replace('<package>','<package><meta name="cover" content="c"/>');
+ assert.equal(parse().covers[0],pictures[1]);
+ files['OPS/content.opf']=files['OPS/content.opf'].replace('name="cover"','name="other"');
+ assert.equal(parse().covers[0],pictures[2]);
+ files['OPS/body/ch.xhtml']='<svg><image xlink:href="../img/text.jpg"/></svg>';
+ assert(parse().imageOnly);
+ files['META-INF/encryption.xml']='<EncryptionMethod Algorithm="locked"/>';
+ assert.throws(parse,/加密/);
+}
+const word=parseBook({name:'test.docx',files:{
+ 'word/document.xml':'<w:p><a:blip r:embed="rId3"/><w:t>正文</w:t></w:p>',
+ 'word/_rels/document.xml.rels':'<Relationship Id="rId3" Target="media/hero.jpg"/>'
+},images:['word/media/b.png','word/media/hero.jpg']});
+assert.equal(word.covers[0],'word/media/hero.jpg');
+assert.equal(parseBook({name:'test.txt',text:'纯文字'}).covers.length,0);
+console.log('PASS EPUB 2/3, EPUBD, EQUB, SVG, image-only detection, DOCX covers and plain fallback');

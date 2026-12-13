@@ -10,6 +10,8 @@ extension String {
 struct Chapter: Codable {
     var title: String
     var text: String = ""
+    var start:Int?
+    var length:Int?
 }
 extension String {
     var normalizedTitle:String {
@@ -54,7 +56,6 @@ private struct BookArchive {
             }
             p=next
         }
-        if items["META-INF/encryption.xml"] != nil { throw Issue("不支持加密文档") }
     }
     func read(_ name:String,limit:Int) throws -> Data {
         guard let i=items[name],i.length<=limit else { throw Issue("文件缺失或解压后超过大小限制") }
@@ -90,8 +91,8 @@ private extension Data {
 
 enum LocalFile {
     static let images:Set<String>=["jpg","jpeg","png","gif","bmp","webp"]
-    static let archives:Set<String>=["epub","zip","fbz","odt","ods","odp","ott","docx","docm","dotx","pptx","pptm","ppsx","xlsx","xlsm","cbz"]
-    static let textParts:Set<String>=["xml","opf","xhtml","html","xht","htm","txt","fb2","md","markdown"]
+    static let archives:Set<String>=["epub","epubd","equb","zip","fbz","odt","ods","odp","ott","docx","docm","dotx","pptx","pptm","ppsx","xlsx","xlsm","cbz"]
+    static let textParts:Set<String>=["xml","rels","svg","opf","xhtml","html","xht","htm","txt","fb2","md","markdown"]
     static func file(_ url:URL,limit:Int=20_000_000) throws -> Data {
         guard url.isFileURL else { throw Issue("请选择本地文件") }
         let access=url.startAccessingSecurityScopedResource()
@@ -105,62 +106,122 @@ enum LocalFile {
         guard let t=String(data:data,encoding:.utf8) ?? String(data:data,encoding:gb) else { throw Issue("无法解码，请使用 UTF-8、UTF-16 或 GB18030") }
         return t
     }
+    static func body(_ book:Book,_ chapter:Chapter)throws -> String {
+        guard let start=chapter.start,let length=chapter.length else { return chapter.text }
+        guard start>=0,(1...200000).contains(length),UUID(uuidString:book.dataID) != nil else { throw Issue("无效的章节") }
+        let handle=try FileHandle(forReadingFrom:Disk.folder.appendingPathComponent(book.dataID+"-body"))
+        defer { try? handle.close() }
+        try handle.seek(toOffset:UInt64(start))
+        guard let data=try handle.read(upToCount:length),data.count==length,let value=String(data:data,encoding:.utf8) else { throw Issue("章节文件不完整") }
+        return value
+    }
     static func readBook(_ url:URL)throws -> (Book,[Chapter]) {
         let ext=url.pathExtension.lowercased()
         var book=Book(title:url.deletingPathExtension().lastPathComponent,author:"本地书籍",art:Int.random(in:1...6))
-        let packed=archives.contains(ext)
-        let data=try file(url,limit:ext=="pdf" || packed ? 150_000_000:images.contains(ext) ? 24_000_000:16_000_000)
+        let data=try file(url,limit:150_000_000)
+        let packed=archives.contains(ext) || data.starts(with:[80,75,3,4])
         var payload:[String:Any]=["name":url.lastPathComponent]
-        var pages=[String]()
+        var pages=[String](), archive:BookArchive?
+        let writer=TextIndex(book)
+        var success=false
+        defer { if !success { Disk.discard(book) } }
         if packed {
             let zip=try BookArchive(data)
-            var files=[String:String](),remaining=16_000_000
-            for name in zip.names {
+            archive=zip
+            var files=[String:String](),remaining=180_000_000,inline=0
+            var sections=[String:[[String:String]]]()
+            for name in zip.names.sorted() {
                 let suffix=(name as NSString).pathExtension.lowercased()
                 if images.contains(suffix) { pages.append(name) }
                 if ext != "cbz" && textParts.contains(suffix) {
+                    if suffix=="rels" && name != "word/_rels/document.xml.rels" { continue }
                     let bytes=try zip.read(name,limit:remaining)
                     remaining-=bytes.count
-                    files[name]=try decode(bytes)
+                    let body=name=="word/document.xml" || ["html","htm","xhtml","xht"].contains(suffix)
+                    if body && (bytes.count>2_000_000 || inline+bytes.count>6_000_000) {
+                        let parts=try writer.append(bytes,markup:true,label:(name as NSString).lastPathComponent)
+                        sections[name]=parts.map { ["title":$0.title,"start":String($0.start!),"length":String($0.length!)] }
+                    } else {
+                        inline+=bytes.count
+                        guard inline<=24_000_000 else { throw Issue("文档结构过大，建议转换为 PDF") }
+                        files[name]=try decode(bytes)
+                    }
                 }
             }
-            if ext=="cbz" || (ext=="zip" && files.isEmpty) {
-                pages.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+            pages.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+            if ext=="cbz" || (ext=="zip" && files.isEmpty && sections.isEmpty) {
                 guard !pages.isEmpty else { throw Issue("未找到图片页") }
-            } else { pages=[];payload["files"]=files }
+            } else {
+                payload["images"]=pages;payload["sections"]=sections;payload["files"]=files;pages=[]
+            }
         } else if ext=="pdf" {
             guard let source=CGDataProvider(data:data as CFData),let pdf=CGPDFDocument(source),pdf.isUnlocked,(1...10000).contains(pdf.numberOfPages) else { throw Issue("无法打开 PDF，请检查文件是否损坏或加密") }
             pages=Array(repeating:"pdf",count:pdf.numberOfPages)
         } else if images.contains(ext) { pages=["image"] }
-        else if ["mobi","azw","azw3","prc","pdb"].contains(ext) { payload["binary"]=data.base64EncodedString() }
+        else if data.count>2_000_000 && ["txt","text","md","markdown","log","rst","csv","tsv","html","htm","xhtml"].contains(ext) {
+            let toc=try writer.append(data,markup:["html","htm","xhtml"].contains(ext),label:"正文")
+            guard !toc.isEmpty else { throw Issue("未找到正文") }
+            success=true;return (book,toc)
+        }
+        else if ext=="doc" {payload["wordSize"]=data.count}
+        else if ["mobi","azw","azw3","prc","pdb"].contains(ext) { guard data.count<=24_000_000 else { throw Issue("旧格式文档过大，请转换为 DOCX 或 PDF") };payload["binary"]=data.base64EncodedString() }
         else { payload["text"]=try decode(data) }
-        if !pages.isEmpty {
+        func fixedBook() throws -> (Book,[Chapter]) {
             book.fixed=true
             let dest=Disk.folder.appendingPathComponent(book.id+"-pages")
             try FileManager.default.createDirectory(at:Disk.folder,withIntermediateDirectories:true)
             try data.write(to:dest,options:.atomic)
             let list=pages.enumerated().map { Chapter(title:"第 \($0.offset+1) 页",text:$0.element) }
-            do { _=try render(book,list[0],0) } catch { Disk.discard(book);throw error }
+            let image=try render(book,list[0],0,limit:900)
+            book.originalCover=try? Disk.saveCover(Disk.jpeg(image))
+            book.coverFile=book.originalCover
+            success=true
             return (book,list)
         }
+        if !pages.isEmpty { return try fixedBook() }
         // The only executable code comes from our bundled parser. Document data is an argument.
         guard let script=Resources.url("books","js"),let context=JSContext() else { throw Issue("找不到本地解析器") }
+        if ext=="doc" && !packed {
+            let read:@convention(block) (Int)->String = { start in
+                guard start>=0,start<data.count else {return ""}
+                return data[start..<min(start+131072,data.count)].base64EncodedString()
+            }
+            context.setObject(read,forKeyedSubscript:"readWordBytes" as NSString)
+        }
         context.evaluateScript(try String(contentsOf:script,encoding:.utf8))
         let result=context.objectForKeyedSubscript("parseBook")?.call(withArguments:[payload])
         if let ex=context.exception { throw Issue(ex.toString() ?? "文档解析失败") }
-        guard let dict=result?.toDictionary(),let items=dict["chapters"] as? [[String:String]],!items.isEmpty else { throw Issue("未找到可读正文") }
+        guard let dict=result?.toDictionary(),let items=dict["chapters"] as? [[String:String]] else { throw Issue("未找到可读正文") }
         if let t=dict["title"] as? String,!t.clean.isEmpty { book.title=t }
         if let a=dict["author"] as? String,!a.clean.isEmpty { book.author=a }
-        return (book,items.map{Chapter(title:$0["title"] ?? "正文",text:$0["text"] ?? "")})
+        if dict["imageOnly"] as? Bool == true, let names=payload["images"] as? [String],!names.isEmpty {
+            pages=names;return try fixedBook()
+        }
+        guard !items.isEmpty else { throw Issue("未找到正文") }
+        func setCover(_ bytes:Data) {
+            let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:900]
+            guard let src=CGImageSourceCreateWithData(bytes as CFData,nil),
+                  let img=CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { return }
+            book.originalCover=try? Disk.saveCover(Disk.jpeg(img))
+            book.coverFile=book.originalCover
+        }
+        if let archive {
+            for path in dict["covers"] as? [String] ?? [] {
+                if let bytes=try? archive.read(path,limit:24_000_000) { setCover(bytes) }
+                if book.coverFile != nil { break }
+            }
+        } else if let s=dict["embedded"] as? String,!s.isEmpty,let bytes=Data(base64Encoded:s) { setCover(bytes) }
+        success=true
+        return (book,items.map{Chapter(title:$0["title"] ?? "正文",text:$0["text"] ?? "",start:$0["start"].flatMap(Int.init),length:$0["length"].flatMap(Int.init))})
     }
-    static func render(_ book:Book,_ chapter:Chapter,_ index:Int)throws -> CGImage {
+    static func render(_ book:Book,_ chapter:Chapter,_ index:Int,limit:Int=2400)throws -> CGImage {
         let url=Disk.folder.appendingPathComponent(book.dataID+"-pages")
         let bad=Issue("这一页无法显示")
         if chapter.text=="pdf" {
             guard let pdf=CGPDFDocument(url as CFURL),let page=pdf.page(at:index+1) else { throw bad }
             let size=page.getBoxRect(.cropBox).size
             guard size.width>0,size.height>0,size.width.isFinite,size.height.isFinite else { throw bad }
-            let k:CGFloat=2400/max(size.width,size.height)
+            let k=CGFloat(limit)/max(size.width,size.height)
             var w=max(1,Int(size.width*k)),h=max(1,Int(size.height*k))
             if page.rotationAngle%180 != 0 { swap(&w,&h) }
             guard let c=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { throw bad }
@@ -173,8 +234,81 @@ enum LocalFile {
         }
         let bytes=try Data(contentsOf:url,options:.mappedIfSafe)
         let input=chapter.text=="image" ? bytes:try BookArchive(bytes).read(chapter.text,limit:24_000_000)
-        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2400]
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit]
         guard let src=CGImageSourceCreateWithData(input as CFData,nil),let img=CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { throw bad }
         return img
+    }
+}
+
+// Large chapters are kept in one seekable UTF-8 file. Only ranges enter the JSON table of contents.
+private final class TextIndex {
+    let url:URL
+    var offset=0
+    var chapters=0
+    init(_ book:Book){url=Disk.folder.appendingPathComponent(book.dataID+"-body")}
+
+    func append(_ data:Data,markup:Bool,label:String)throws -> [Chapter] {
+        let fm=FileManager.default
+        try fm.createDirectory(at:Disk.folder,withIntermediateDirectories:true)
+        if !fm.fileExists(atPath:url.path) { try Data().write(to:url) }
+        let out=try FileHandle(forWritingTo:url)
+        defer { try? out.close() }
+        try out.seekToEnd()
+        var result=[Chapter](),title=label,part=1
+        let heading=try NSRegularExpression(pattern:#"(?im)^[ \t　]*(?:第[零一二三四五六七八九十百千万两〇\d]+[部卷回章节篇]|chapter\s+[ivxlcdm\d]+\b|#{1,6} )[^\r\n]{0,82}$"#)
+        func store(_ text:String)throws {
+            let value=text.clean
+            if value.isEmpty { return }
+            let bytes=Data(value.utf8)
+            guard chapters<32000,bytes.count<=200000,offset+bytes.count<=300_000_000 else {throw Issue("文档展开后过大")}
+            try out.write(contentsOf:bytes)
+            result.append(Chapter(title:part==1 ? title:"\(title) · \(part)",start:offset,length:bytes.count))
+            offset+=bytes.count;part+=1;chapters+=1
+        }
+        let utf16=data.starts(with:[255,254]) || data.starts(with:[254,255])
+        let encoding:String.Encoding=utf16 ? (data.first==255 ? .utf16LittleEndian:.utf16BigEndian):.utf8
+        let gb=String.Encoding(rawValue:CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        var pos=utf16 ? 2:(data.starts(with:[239,187,191]) ? 3:0),actual=encoding
+        var insideTag=false
+        while pos<data.count {
+            try autoreleasepool {
+                var end=min(pos+16384,data.count)
+                if end<data.count {
+                    let newline:UInt8=10
+                    if utf16 {
+                        while end>pos+8192 && data[end-(encoding == .utf16LittleEndian ? 2:1)] != newline { end-=2 }
+                    } else if let last=data[(pos+8192)..<end].lastIndex(of:newline){ end=last+1 }
+                }
+                func chunk(_ enc:String.Encoding)->String? {
+                    for trim in 0...(end==data.count ? 0:3) where !utf16 || trim%2==0 {
+                        if let s=String(data:data[pos..<(end-trim)],encoding:enc){end-=trim;return s}
+                    }
+                    return nil
+                }
+                var decoded=chunk(actual)
+                if decoded==nil && actual == .utf8 { actual=gb;decoded=chunk(gb) }
+                guard var raw=decoded else {throw Issue("文件编码异常，请转换成 UTF-8")}
+                pos=end
+                if markup {
+                    if insideTag {raw="<"+raw}
+                    if let open=raw.lastIndex(of:"<"),!raw[open...].contains(">"){raw=String(raw[..<open]);insideTag=true}
+                    else {insideTag=false}
+                    raw=raw.replacingOccurrences(of:#"(?i)</(?:\w+:)?(?:p|h[1-6]|div|tr)>|<br\b[^>]*>"#,with:"\n",options:.regularExpression)
+                        .replacingOccurrences(of:"<[^>]*>",with:"",options:.regularExpression)
+                    for (from,to) in [("&lt;","<"),("&gt;",">"),("&quot;","\""),("&apos;","'"),("&nbsp;"," "),("&amp;","&")] {
+                        raw=raw.replacingOccurrences(of:from,with:to)
+                    }
+                }
+                let source=raw as NSString
+                var first=0
+                for m in heading.matches(in:raw,range:NSRange(location:0,length:source.length)) {
+                    try store(source.substring(with:NSRange(location:first,length:m.range.location-first)))
+                    title=source.substring(with:m.range).clean;part=1
+                    first=NSMaxRange(m.range)
+                }
+                try store(source.substring(from:first))
+            }
+        }
+        return result
     }
 }

@@ -4,7 +4,7 @@
 
 ## 字体
 
-[Noto Serif SC](https://github.com/notofonts/noto-cjk) 字体文件内载 © 2017–2024 Adobe。按 [SIL Open Font License 1.1](Reader/LICENSE) 提供。构建时随字体复制版权声明和许可。设备系统字体通过系统接口使用，仓库不含其字库。
+公开版不附带字库。默认使用设备系统字体，用户可自行导入本地字体文件。
 
 ## 图形
 

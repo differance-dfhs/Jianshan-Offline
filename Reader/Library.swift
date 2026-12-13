@@ -24,6 +24,7 @@ struct Book: Codable, Identifiable, Equatable {
     var dataID:String { edition ?? id }
     var marks:[PageMark]?
     var coverFile:String?
+    var originalCover:String?
     var fixed:Bool?
     var chapter = 0
     var offset = 0
@@ -40,11 +41,6 @@ enum Resources {
         }
         #endif
         return Bundle.main.url(forResource:name,withExtension:ext)
-    }
-    static func fonts() {
-        if let url = url("NotoSerifSC-Regular","otf") {
-            CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
-        }
     }
 }
 enum Disk {
@@ -249,6 +245,9 @@ extension Disk {
         let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:900]
         guard let src = CGImageSourceCreateWithData(data as CFData,nil),
               let image = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { throw Issue("封面不是可读取的图片") }
+        return try jpeg(image)
+    }
+    static func jpeg(_ image:CGImage) throws -> Data {
         let bytes = NSMutableData()
         guard let target = CGImageDestinationCreateWithData(bytes,"public.jpeg" as CFString,1,nil) else { throw Issue("无法保存封面") }
         CGImageDestinationAddImage(target,image,nil)
@@ -263,7 +262,7 @@ extension Disk {
     }
     static func discard(_ book:Book) {
         guard UUID(uuidString:book.dataID) != nil else { return }
-        for name in [book.dataID,book.dataID+"-pages"] {
+        for name in [book.dataID,book.dataID+"-pages",book.dataID+"-body"] {
             try? FileManager.default.removeItem(at:folder.appendingPathComponent(name))
         }
     }

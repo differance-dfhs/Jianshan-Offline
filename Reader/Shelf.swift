@@ -43,7 +43,7 @@ struct Cover: View {
                             VStack(alignment:.trailing,spacing:width*0.045) {
                                 let vertical = [3,4,6].contains(book.art) && book.title.count<7
                                 Text(vertical ? book.title.map(String.init).joined(separator:"\n") : book.title)
-                                    .font(.custom("NotoSerifSC-Regular",size:width*(vertical ? (book.title.count > 4 ? 0.138:0.161) : 0.163)))
+                                    .font(.system(size:width*(vertical ? (book.title.count > 4 ? 0.138:0.161) : 0.163),design:.serif))
                                     .fontWeight(.semibold).lineLimit(vertical ? 6:3).minimumScaleFactor(0.6)
                                     .multilineTextAlignment(.center)
                                 if !vertical {

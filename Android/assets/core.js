@@ -45,7 +45,7 @@ function toast(t){if(!t||t==='cancel')return;clearTimeout(toastTimer);$('toast')
 function handle(e){toast(e.message||String(e));console.warn(e.message)}
 function popup(key,title,html,extra=''){
  reader.classList.toggle('sheetOpen',!!current);
- sheet.classList.remove('bookPage','readerPrefs');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
+ sheet.classList.remove('bookPage','readerPrefs','tocSheet');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
 function closeSheet(){reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(true);meter()}
@@ -59,7 +59,7 @@ document.addEventListener('click',async e=>{
   handle(ex)
  }
 });
-const defaults={font:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
+const defaults={font:0,weight:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
 const db=JSON.parse(localStorage.getItem('library')||'null')||{books:[],marks:{},days:{},prefs:{...defaults},list:false};
 db.books=db.books.filter(b=>b.kind==='local');
 delete db.history;
@@ -67,8 +67,13 @@ for(const group of db.awards||[])for(const item of Object.values(group.entries))
  delete item.url;
  if(String(item.id).includes('://'))item.id=uid()
 }
+if(!db.systemFontOnly){
+ db.prefs.font=Math.max(0,(db.prefs.font||0)-1);
+ db.systemFontOnly=true
+}
 const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));
 persist();
+if(pref.weight===undefined)pref.weight=0;
 if(pref.paragraphGap===undefined)pref.paragraphGap=defaults.paragraphGap;
 if(pref.extendCutout===undefined)pref.extendCutout=true;
 const bookBy=id=>db.books.find(b=>b.id===id)||(current?.id===id?current:null);

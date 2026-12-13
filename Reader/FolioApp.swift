@@ -3,7 +3,6 @@ import SwiftUI
 @main
 struct FolioApp:App {
     @State private var library = Library()
-    init() { Resources.fonts() }
     var body:some Scene {
         WindowGroup {
             Home().environment(library)
@@ -14,6 +13,6 @@ struct FolioApp:App {
     }
 }
 #if DEBUG && os(iOS)
-#Preview("书架") { Home().environment(Library(preview:true)).onAppear { Resources.fonts() } }
+#Preview("书架") { Home().environment(Library(preview:true)) }
 #Preview("排版") { ReadingOptions(wallpaper:PageWallpaper(),style:.constant(Typography())) }
 #endif

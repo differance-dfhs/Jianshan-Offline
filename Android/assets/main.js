@@ -8,11 +8,32 @@ function navigate(n){
  app.classList.remove('collapsed');document.body.classList.remove('onShelf','awards');tab=n;
  if(!current&&(n!==0||!db.books.length))ReaderHost.theme(isDark()?'#11191e':'#ffffff',isDark());
  dock.hidden=n===1;
+ dock.style.setProperty('--tab-x',Math.max(0,tabs.findIndex(t=>t[2]===tab))*100+'%');
  dock.innerHTML=dock.hidden?'':tabs.map(([t,i,k])=>btn('nav:'+k,ic(i)+t,k===tab?'on':'')).join('');
  [shelf,find,statistics,null,awards][tab]();scrollTo(0,0)
 }
+// A single moving lens allows the text and icons to remain sharp during swipes.
+function moveLens(e){
+ if(!dock.hasPointerCapture(e.pointerId))return;
+ const x=e.clientX-dock.getBoundingClientRect().left;
+ const offset=clamp(x/dock.clientWidth*3-.5,0,2);
+ dock.style.setProperty('--tab-x',offset*100+'%')
+}
+dock.onpointerdown=e=>{if(e.isPrimary){dock.dataset.start=e.clientX;dock.classList.add('tracking')}};
+dock.onpointermove=e=>{
+ if(!e.isPrimary||!dock.classList.contains('tracking'))return;
+ if(Math.abs(e.clientX-Number(dock.dataset.start))>10&&!dock.hasPointerCapture(e.pointerId))dock.setPointerCapture(e.pointerId);
+ moveLens(e)
+};
+function settleLens(e){
+ dock.classList.remove('tracking');
+ const position=clamp(Math.floor((e.clientX-dock.getBoundingClientRect().left)/dock.clientWidth*3),0,2);
+ if(e.type==='pointerup'&&dock.hasPointerCapture(e.pointerId)&&position!==tabs.findIndex(t=>t[2]===tab))navigate(tabs[position][2]);
+ else dock.style.setProperty('--tab-x',Math.max(0,tabs.findIndex(t=>t[2]===tab))*100+'%')
+}
+dock.onpointerup=dock.onpointercancel=settleLens;
 actions.nav=n=>{closeSheet();navigate(n)};
-swipe(dock,d=>navigate(tabs[clamp(tabs.findIndex(t=>t[2]===tab)+(d>0?1:-1),0,tabs.length-1)][2]));
+if(!window.PointerEvent)swipe(dock,d=>navigate(tabs[clamp(tabs.findIndex(t=>t[2]===tab)+(d>0?1:-1),0,tabs.length-1)][2]));
 const schemeQuery=matchMedia('(prefers-color-scheme: dark)');
 function isDark(){
  return pref.mode==='night'||(pref.mode!=='day'&&(ReaderHost.systemDark?.()??schemeQuery.matches))
@@ -193,11 +214,18 @@ actions.go=()=>{
 actions.add=async()=>{
  const f=JSON.parse(await host('pick',{kind:'book'}));
  try{
-  const result=f.fixed?f:parseBook(f);
-  const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',fixed:!!f.fixed};
+  const result=f.chapters?f:parseBook(f);
+  let autoPhoto=f.autoPhoto;
+  if(f.images?.length||result.embedded||f.wordSize){
+   autoPhoto=await host('finishImport',{key:f.id,covers:result.covers,embedded:result.embedded,imageOnly:result.imageOnly});
+   if(result.imageOnly){
+    f.fixed=true;result.chapters=f.images.map((_,i)=>({title:'第 '+(i+1)+' 页'}))
+   }
+  }
+  const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',autoPhoto,fixed:!!f.fixed};
   await save(linkFile(b,'toc.json'),JSON.stringify(result.chapters));
   db.books.unshift(b);persist();closeSheet();hero=0;navigate(0);openBook(b)
- }catch(e){if(f.fixed)await host('discard',{key:f.id});throw e}
+ }catch(e){if(f.id)await host('discard',{key:f.id});throw e}
 };
 function bookPage(key,b,content,actionsHTML){
  const heading=esc(b.title),by=esc(b.author);
@@ -212,7 +240,7 @@ function savedPage(b,reading){
  let body='<div class="flex space meta"><span>'+ic('book')+progress(b)+'</span><span>'+ic('mark')+(db.marks[b.id]?.length||0)+' 个书签</span></div>';
  body+=awardDetails(b);
  if(!reading)body+=row('remove:'+b.id,'移出书架','bin');
- const left=bookButton('coverOptions:'+b.id,'更换封面','image');
+ const left=bookButton('coverOptions:'+b.id,b.photo||b.autoPhoto?'更换封面':'添加封面','image');
  const right=reading?bookButton('dismiss','返回阅读','book',true):bookButton('read:'+b.id,b.progress?'继续阅读':'开始阅读','book',true);
  bookPage(reading?'bookDetails':'info',b,body,left+right);
  sheet.dataset.id=b.id
