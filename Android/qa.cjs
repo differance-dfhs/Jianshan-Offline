@@ -119,7 +119,8 @@ console.log('Testing packaged assets in',out);
  assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[true,true]);
  assert(await p.locator('#extendCutout').isEnabled());
  assert(await p.locator('#extendCutout').isChecked());
- await p.evaluate(()=>readerInsets(0,34,0,0));await wait(230);
+ await p.evaluate(()=>readerInsets(0,34,0,26));await wait(230);
+ assert(await p.evaluate(()=>folio.getBoundingClientRect().bottom<=innerHeight-26&&reader.getBoundingClientRect().bottom===innerHeight&&sheet.getBoundingClientRect().bottom<=innerHeight-26));
  assert(await p.evaluate(()=>reader.getBoundingClientRect().top===0&&paper.getBoundingClientRect().top>=34));
  await p.locator('#extendCutout').uncheck();await p.evaluate(()=>readerInsets(0,0,0,0));
  await p.locator('#extendCutout').check();await wait(220);
@@ -148,8 +149,25 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(()=>JSON.parse(localStorage.library).books[0].offset===current.offset));
  await p.evaluate(async mark=>{pref.turnStyle='curl';await flow(mark)},mark);
  const oldPage=await p.evaluate(()=>page);
- await p.evaluate(()=>{turn(1);turn(-1)});await wait(470);
+ await p.evaluate(()=>{turn(1);turn(-1)});await wait(570);
  const baseline=await p.locator('#paper').screenshot();
+ const finger=async(type,x,y)=>{
+  await phone.send("Input.dispatchTouchEvent",{type,touchPoints:type==='touchEnd'?[]:[{x,y}]});
+  await wait(40)
+ };
+ await finger('touchStart',340,560);await finger('touchMove',225,530);
+ const firstCrease=await p.evaluate(()=>activeTurn?.back.style.clipPath);
+ await finger('touchMove',180,405);
+ assert(firstCrease&&firstCrease!==await p.evaluate(()=>activeTurn?.back.style.clipPath));
+ await snap('curl-drag');
+ await finger('touchMove',325,560);await finger('touchEnd');await wait(340);
+ assert(await p.evaluate(old=>page===old&&!activeTurn,oldPage));
+ assert(baseline.equals(await p.locator('#paper').screenshot()));
+ await finger('touchStart',328,440);await finger('touchMove',148,360);await finger('touchEnd');await wait(580);
+ assert(await p.evaluate(old=>page===old+1&&!activeTurn,oldPage));
+ await finger('touchStart',45,400);await finger('touchMove',276,470);await finger('touchEnd');await wait(580);
+ assert(await p.evaluate(old=>page===old&&!activeTurn,oldPage));
+ console.log('PASS two-axis curl, cancel, forward and reverse');
  const restored=await p.evaluate(async()=>{
   const original=current.offset;
   for(let i=0;i<12;i++){
@@ -159,7 +177,7 @@ console.log('Testing packaged assets in',out);
   }
   return current.offset===original
  });
- assert(restored);await wait(490);assert.equal(await p.locator('.paperLeaf').count(),0);
+ assert(restored);await wait(590);assert.equal(await p.locator('.paperLeaf').count(),0);
  assert(baseline.equals(await p.locator('#paper').screenshot()));
  const writes=await p.evaluate(async()=>{
   pref.turnStyle='instant';
@@ -217,7 +235,7 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(()=>chosenGroup().entries[3]?.citation==='另一段颁奖词'&&chosenGroup().entries[1]?.citation==='山川辽阔，文字有光。'&&chosenGroup().limit===10));
  await tap('awardSlot:2');await tap('prizeScope:1');assert(await p.locator('#prizeList .rowbook').count()>0);await tap('dismiss');
  await tap('nav:0');assert.equal(await p.locator('.honorTeaser').count(),1);
- await p.evaluate(()=>readerInsets(0,40,0,0));
+ await p.evaluate(()=>readerInsets(0,40,0,26));assert(await p.evaluate(()=>dock.getBoundingClientRect().bottom<=innerHeight-26));
  await wait(350);
  assert(await p.evaluate(()=>{
   const c=document.querySelector('.caption'),rank=c.querySelector('.honorRank'),quote=c.querySelector('.honorQuote');

@@ -287,35 +287,88 @@ function firstOffset(p){
  while(lo<hi){let m=(lo+hi)>>1;if(pageAt(m)<p)lo=m+1;else hi=m}
  offsets.set(p,lo);return lo
 }
-// Keep exactly one typeset chapter. A transient paper fold never owns any text.
+// A movable crease separates the exposed page from the flipped sheet. Mirror
+// the moving part across that line and shade both sides of its curved edge.
 let activeTurn=null;
 function finishTurn(){
- if(!activeTurn)return;
- const {effect,layer,timer}=activeTurn;
- activeTurn=null;clearTimeout(timer);
- if(effect){effect.onfinish=null;effect.oncancel=null;effect.cancel()}
- layer?.remove()
+ const a=activeTurn;if(!a)return;
+ activeTurn=null;cancelAnimationFrame(a.raf);a.layer.remove()
+}
+function curlCopy(p){
+ const copy=pages.cloneNode(true);
+ copy.removeAttribute('id');copy.style.transition='none';
+ copy.style.transform='translate3d('+(-p*stride)+'px,0,0)';
+ return copy
+}
+function startFold(d,from,interactive,y){
+ finishTurn();
+ const box=paper.getBoundingClientRect(),w=box.width,h=box.height;
+ const layer=document.createElement('div');layer.className='paperLeaf';layer.setAttribute('aria-hidden','true');
+ layer.innerHTML='<div class="foldFace"></div><div class="foldBack"><div class="foldPrint"></div></div><div class="foldLight"></div>';
+ const [face,back,light]=layer.children,ink=back.firstChild;
+ face.style.backgroundColor=back.style.backgroundColor=papers[pref.theme][1];
+ const state=activeTurn={layer,face,back,ink,light,w,h,d,from,interactive,y:clamp(y-box.top,0,h),p:0,dy:0};
+ const other=from+d;
+ if(interactive&&(other<0||other>=count)){
+  if(!list[index+d]){finishTurn();return null}
+  state.cross=true;
+  sectionAt(index+d).then(txt=>{
+   if(activeTurn!==state)return;
+   const target=pages.cloneNode(false);target.removeAttribute('id');
+   const section=makeSection(index+d,current.fixed?txt.cloneNode():txt);
+   target.append(...section.el.childNodes);target.style.transition='none';target.style.transform='none';
+   face.append(target);
+   if(d<0&&stride>0)target.style.transform='translateX('+(-Math.max(0,Math.round((target.scrollWidth+48)/stride)-1)*stride)+'px)'
+  }).catch(()=>{})
+ }else face.append(curlCopy(interactive?other:from));
+ ink.append(curlCopy(from));
+ paper.append(layer);paintFold(state,0,0);return state
+}
+function paintFold(a,p,dy){
+ a.p=p;a.dy=dy;
+ const {w,h,d,y}=a,tilt=clamp((dy+(h*.5-y)*.24)/(w*.8),-.62,.62)*Math.min(1,6*p,5*(1-p));
+ const nx=d/Math.hypot(1,tilt),ny=-tilt*Math.abs(nx);
+ const c=nx*w*(d>0?1-p:p)+ny*y;
+ const corners=[[0,0],[w,0],[w,h],[0,h]],outside=[],inside=[];
+ for(let i=0;i<4;i++){
+  const [x,y1]=corners[i],[x2,y2]=corners[(i+1)%4];
+  const f=nx*x+ny*y1-c,g=nx*x2+ny*y2-c;
+  (f>0?outside:inside).push([x,y1]);
+  if((f>0)!==(g>0)){
+   const t=f/(f-g),point=[x+t*(x2-x),y1+t*(y2-y1)];
+   inside.push(point);outside.push(point)
+  }
+ }
+ const clip=points=>points.length<3?'inset(100%)':'polygon('+points.map(([x,y])=>x+'px '+y+'px').join(',')+')';
+ a.face.style.clipPath=clip(a.interactive?outside:inside);
+ a.back.style.clipPath=clip(outside.map(([x,y])=>{
+  const f=2*(x*nx+y*ny-c);return [x-nx*f,y-ny*f]
+ }));
+ a.ink.style.transform='matrix('+[1-2*nx*nx,-2*nx*ny,-2*nx*ny,1-2*ny*ny,2*c*nx,2*c*ny].join(',')+')';
+ const center=c-Math.min(0,nx*w)-Math.min(0,ny*h),angle=Math.atan2(nx,-ny);
+ a.light.style.opacity=Math.min(1,p*14,(1-p)*9);
+ a.light.style.background='linear-gradient('+angle+'rad,transparent '+(center-52)+'px,#0001 '+(center-31)+'px,#fff6 '+(center-13)+'px,#080f224a '+center+'px,#080f221f '+(center+10)+'px,transparent '+(center+38)+'px)'
+}
+function settleFold(a,commit){
+ if(!a||activeTurn!==a)return;
+ const t=performance.now(),start=a.p,dy=a.dy,duration=commit?Math.round(490-230*start):245;
+ const tick=now=>{
+  if(activeTurn!==a)return;
+  const u=clamp((now-t)/duration,0,1);
+  const ease=a.interactive?1-(1-u)**2:u*u*(3-2*u);
+  paintFold(a,start+((commit?1:0)-start)*ease,dy*(1-u));
+  if(u<1){a.raf=requestAnimationFrame(tick);return}
+  finishTurn();
+  if(a.interactive&&commit){
+   if(a.cross)loadChapter(index+a.d,a.d>0?0:-1);
+   else showPage(a.from+a.d,false)
+  }
+ };
+ a.raf=requestAnimationFrame(tick)
 }
 function animateSheet(from,to){
- if(typeof paper.animate!=='function'||dialog||!menu.hidden)return;
- const forward=to>from,duration=285;
- let layer=null,effect;
- try{
-   layer=document.createElement('div');
-   layer.className='paperLeaf'+(forward?'':' backward');
-   layer.setAttribute('aria-hidden','true');
-   layer.style.backgroundColor=papers[pref.theme][1];
-   paper.appendChild(layer);
-   const side=forward?-1:1;
-   effect=layer.animate([
-    {transform:'translateX(0) skewY(0deg)'},
-    {transform:'translateX('+(side*43)+'%) skewY('+(side*2.4)+'deg)',offset:.48},
-    {transform:'translateX('+(side*112)+'%) skewY(0deg)'}
-   ],{duration,easing:'cubic-bezier(.25,.65,.35,1)'})
- }catch{layer?.remove();return}
- const done=()=>{if(activeTurn?.effect===effect)finishTurn()};
- activeTurn={effect,layer,timer:setTimeout(done,duration+100)};
- effect.onfinish=done;effect.oncancel=done
+ if(dialog||!menu.hidden)return;
+ settleFold(startFold(to>from?1:-1,from,false,paper.getBoundingClientRect().bottom-30),true)
 }
 function volumeTurn(d){if(current&&active&&ready&&menu.hidden&&!dialog&&pref.volume)turn(d)}
 function showPage(p,animate=true,anchor=undefined){
@@ -342,6 +395,9 @@ function showPage(p,animate=true,anchor=undefined){
 function turn(d){
  if(!ready||!current)return;
  if(stream){scrollByScreen(d);return}
+ if(pref.turnStyle==='curl'&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&list[index+d]&&(page+d<0||page+d>=count)){
+  settleFold(startFold(d,page,true,paper.getBoundingClientRect().bottom-30),true);return
+ }
  if(page+d>=0&&page+d<count)showPage(page+d);
  else if(list[index+d])loadChapter(index+d,d<0?-1:0);
  else{showPage(page);toast(d>0?'已读至目录末尾':'已是第一页')}
@@ -349,18 +405,31 @@ function turn(d){
 actions.jump=(n,off)=>loadChapter(+n,+off||0);
 let touch=null,skipTap=0;
 reader.addEventListener('touchstart',e=>{
- touch=null;if(stream&&menu.hidden)return;
+ if(touch?.fold)finishTurn();touch=null;if(stream&&menu.hidden)return;
  if(!ready||e.target.closest('button,input')||e.touches.length!==1)return;
- let t=e.touches[0];touch={x:t.clientX,y:t.clientY}
+ let t=e.touches[0];touch={x:t.clientX,y:t.clientY,at:performance.now()}
 },{passive:true});
 reader.addEventListener('touchmove',e=>{
  if(!touch||!menu.hidden||!ready||stream)return;
  let dx=e.touches[0].clientX-touch.x,dy=e.touches[0].clientY-touch.y;
+ if(pref.turnStyle==='curl'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+  if(!touch.fold&&Math.abs(dx)>9&&Math.abs(dx)>Math.abs(dy)*.65)
+   touch.fold=startFold(dx<0?1:-1,page,true,touch.y);
+  const a=touch.fold;
+  if(a&&a===activeTurn)paintFold(a,clamp(-a.d*dx/(a.w*1.5),0,.94),dy);
+  return
+ }
  if((!pref.turnStyle||pref.turnStyle==='smooth')&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&Math.abs(dx)>Math.abs(dy)){pages.style.transition='none';pages.style.transform='translate3d('+(-page*stride+dx)+'px,0,0)'}
 },{passive:true});
 reader.addEventListener('touchend',e=>{
  if(!touch)return;let a=touch;touch=null;
- let t=e.changedTouches[0],dx=t.clientX-a.x,dy=t.clientY-a.y;if(Math.max(Math.abs(dx),Math.abs(dy))<12){if(menu.hidden)showPage(page,false);return}
+ let t=e.changedTouches[0],dx=t.clientX-a.x,dy=t.clientY-a.y;
+ if(a.fold){
+  if(e.cancelable)e.preventDefault();skipTap=Date.now()+300;
+  const distance=-dx*a.fold.d,speed=distance/Math.max(1,performance.now()-a.at);
+  settleFold(a.fold,distance>a.fold.w*.31||(distance>42&&speed>.52));return
+ }
+ if(Math.max(Math.abs(dx),Math.abs(dy))<12){if(menu.hidden)showPage(page,false);return}
  if(e.cancelable)e.preventDefault();skipTap=Date.now()+300;
  if(!menu.hidden){if(dy< -45)settings();else if(dy>45)showMenu(false);return}
  if(Math.abs(dx)>Math.abs(dy)&&Math.abs(dx)>44)turn(dx<0?1:-1);
@@ -379,6 +448,7 @@ function readerInsets(left,top,right,bottom){
  const values=[top,right,bottom,left].map(n=>Math.ceil(n/scale)+'px').join(' ');
  if(document.documentElement.style.getPropertyValue('--safeReader')===values)return;
  document.documentElement.style.setProperty('--safeReader',values);
+ document.documentElement.style.setProperty('--gestureBottom',Math.ceil(bottom/scale)+'px');
  document.documentElement.style.setProperty('--statusTop',Math.ceil(top/scale)+'px');
  document.documentElement.style.setProperty('--edgeSafe',Math.ceil(Math.max(left,right)/scale)+'px');
  scheduleReflow()

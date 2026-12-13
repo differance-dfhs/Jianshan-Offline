@@ -34,8 +34,10 @@ struct Reader:View {
     #if os(iOS)
     @State private var scrollHandle=ScrollHandle()
     private var rolling:Bool {turnStyle == .vertical}
+    private var curling:Bool {turnStyle == .curl && !reduceMotion}
     #else
     private var rolling:Bool {false}
+    private var curling:Bool {false}
     #endif
     @Namespace private var glass
     @State private var lift:CGFloat = 0
@@ -81,7 +83,7 @@ struct Reader:View {
                 .task { await wallpaper.restore() }
             paperView
             // Never mount the full-page gesture surface behind interactive controls.
-            if ready && !rolling && !controls && panel == nil && error == nil {
+            if ready && !rolling && !curling && !controls && panel == nil && error == nil {
                 touchView.transition(.identity)
             }
             if !hasRead && !controls && ready {
@@ -166,16 +168,22 @@ struct Reader:View {
                                     if (0.3...0.7).contains(x){toggle()}else{turn(bothNext || x>0.5 ? 1:-1)}
                                 })
                             #endif
+                        } else if curling && ready {
+                            #if os(iOS)
+                            TurningPaper(leaves:leaves,position:.init(chapter:index,page:page),completed:{ destination in
+                                guard leaves[destination.chapter] != nil else{return}
+                                index=destination.chapter;page=destination.page
+                                anchor=pages?.ranges[page].location ?? 0
+                                hasRead=true;record()
+                            },tap:{ x in
+                                hasRead=true
+                                if (0.3...0.7).contains(x) {toggle()}else{turn(bothNext || x>0.5 ? 1:-1)}
+                            },up:{controls=true})
+                            #endif
                         } else if let fixedImage {
                             Image(decorative:fixedImage,scale:1).resizable().scaledToFit()
                         } else if let pages, pages.ranges.indices.contains(page) {
-                            #if os(iOS)
-                            if turnStyle == .curl && !reduceMotion {
-                                TurningPaper(pages:pages,page:page).id(ObjectIdentifier(pages.engine))
-                            } else { sliding(pages,proxy.size) }
-                            #else
                             sliding(pages,proxy.size)
-                            #endif
                         } else { ProgressView() }
                     }.frame(width:proxy.size.width,height:proxy.size.height).clipped()
                     .task(id:key) { await load(key) }
@@ -712,42 +720,99 @@ private struct VolumePaging:ViewModifier {
     }
 }
 
-// Use the system's page-curl renderer. The reader owns hit testing and chapter changes.
+// UIKit controls the curl under the finger. Only completed turns change progress.
 private struct TurningPaper:UIViewControllerRepresentable {
-    let pages:Typesetter
-    let page:Int
-    @MainActor final class Coordinator {
-        var displayed:Int?
+    struct Position:Equatable {
+        let chapter:Int,page:Int
+    }
+    let leaves:[Int:PreparedLeaf]
+    let position:Position
+    let completed:(Position)->Void
+    let tap:(CGFloat)->Void
+    let up:()->Void
+    func adjacent(_ pos:Position,_ delta:Int)->Position? {
+        if let layout=leaves[pos.chapter]?.layout,layout.ranges.indices.contains(pos.page+delta) {
+            return Position(chapter:pos.chapter,page:pos.page+delta)
+        }
+        let other=pos.chapter+delta
+        guard let leaf=leaves[other] else {return nil}
+        let count=leaf.layout?.ranges.count ?? 1
+        return Position(chapter:other,page:delta>0 ? 0:count-1)
+    }
+    private final class Leaf:UIHostingController<AnyView> {
+        let position:Position
+        init(_ pos:Position,_ content:AnyView) {
+            position=pos
+            super.init(rootView:content)
+            safeAreaRegions=[]
+            view.backgroundColor = .clear
+        }
+        @MainActor required dynamic init?(coder:NSCoder){fatalError("Unavailable")}
+    }
+    @MainActor final class Coordinator:NSObject,UIPageViewControllerDataSource,UIPageViewControllerDelegate {
+        var model:TurningPaper
         var animating=false
+        var interactive=false
         var pending:TurningPaper?
+        init(_ value:TurningPaper){model=value}
+        func controller(_ pos:Position)->UIViewController? {
+            guard let leaf=model.leaves[pos.chapter] else{return nil}
+            if let image=leaf.image {
+                return Leaf(pos,AnyView(Image(decorative:image,scale:1).resizable().scaledToFit()))
+            }
+            guard let layout=leaf.layout,layout.ranges.indices.contains(pos.page) else{return nil}
+            return Leaf(pos,AnyView(PrintedPage(layout:layout,page:pos.page)))
+        }
+        func neighbor(_ vc:UIViewController,_ delta:Int)->UIViewController? {
+            guard let p=(vc as? Leaf)?.position,let next=model.adjacent(p,delta) else{return nil}
+            return controller(next)
+        }
+        func pageViewController(_ pageViewController:UIPageViewController,viewControllerBefore vc:UIViewController)->UIViewController? {neighbor(vc,-1)}
+        func pageViewController(_ pageViewController:UIPageViewController,viewControllerAfter vc:UIViewController)->UIViewController? {neighbor(vc,1)}
+        func pageViewController(_ vc:UIPageViewController,willTransitionTo pendingViewControllers:[UIViewController]) {
+            interactive=true
+        }
+        func pageViewController(_ vc:UIPageViewController,didFinishAnimating finished:Bool,previousViewControllers:[UIViewController],transitionCompleted completed:Bool) {
+            interactive=false
+            if completed,let pos=(vc.viewControllers?.first as? Leaf)?.position {
+                model.completed(pos)
+            }
+        }
+        @objc func tapped(_ recognizer:UITapGestureRecognizer) {
+            guard !interactive,!animating,let view=recognizer.view else{return}
+            model.tap(recognizer.location(in:view).x/max(1,view.bounds.width))
+        }
+        @objc func upward(){if !interactive && !animating {model.up()}}
         func show(_ item:TurningPaper,on vc:UIPageViewController) {
-            if animating { pending=item;return }
-            if displayed==item.page { return }
-            let old=displayed
-            displayed=item.page
-            let target=UIHostingController(rootView:PrintedPage(layout:item.pages,page:item.page))
-            target.safeAreaRegions=[]
-            target.view.backgroundColor = .clear
-            let animate=old.map { abs($0-item.page)==1 } ?? false
+            if animating {pending=item;return}
+            let old=(vc.viewControllers?.first as? Leaf)?.position
+            let changed=model.leaves[item.position.chapter]?.layout?.engine !== item.leaves[item.position.chapter]?.layout?.engine
+            model=item
+            guard !interactive,old != item.position || changed,let target=controller(item.position) else{return}
+            let forward=old.map{item.position.chapter != $0.chapter ? item.position.chapter>$0.chapter:item.position.page>$0.page} ?? true
+            let animate=old.map{item.adjacent($0,forward ? 1:-1)==item.position} ?? false
             animating=animate
-            vc.setViewControllers([target],direction:(old ?? 0)>item.page ? .reverse:.forward,animated:animate) { [weak self,weak vc] _ in
-                guard let self,let vc else { return }
+            vc.setViewControllers([target],direction:forward ? .forward:.reverse,animated:animate) { [weak self,weak vc] _ in
+                guard let self,let vc else{return}
                 self.animating=false
-                if let next=self.pending { self.pending=nil;self.show(next,on:vc) }
+                if let next=self.pending {self.pending=nil;self.show(next,on:vc)}
             }
         }
     }
-    func makeCoordinator()->Coordinator { Coordinator() }
+    func makeCoordinator()->Coordinator {Coordinator(self)}
     func makeUIViewController(context:Context)->UIPageViewController {
         let vc=UIPageViewController(transitionStyle:.pageCurl,navigationOrientation:.horizontal)
         vc.view.backgroundColor = .clear
-        vc.view.isUserInteractionEnabled=false
+        vc.dataSource=context.coordinator;vc.delegate=context.coordinator
+        for gesture in vc.gestureRecognizers where gesture is UITapGestureRecognizer {gesture.isEnabled=false}
+        vc.view.addGestureRecognizer(UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:))))
+        let up=UISwipeGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.upward))
+        up.direction = .up;vc.view.addGestureRecognizer(up)
+        vc.view.layer.speed=0.78
         context.coordinator.show(self,on:vc)
         return vc
     }
-    func updateUIViewController(_ vc:UIPageViewController,context:Context) {
-        context.coordinator.show(self,on:vc)
-    }
+    func updateUIViewController(_ vc:UIPageViewController,context:Context){context.coordinator.show(self,on:vc)}
 }
 #endif
 

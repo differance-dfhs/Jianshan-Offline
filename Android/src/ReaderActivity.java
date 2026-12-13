@@ -42,11 +42,15 @@ public final class ReaderActivity extends Activity {
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
         window.setStatusBarColor(Color.TRANSPARENT);
-        if(Build.VERSION.SDK_INT>=29)window.setStatusBarContrastEnforced(false);
+        if(Build.VERSION.SDK_INT>=29){
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        }
         if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false);
         else {
             View decor=window.getDecorView();
-            decor.setSystemUiVisibility(decor.getSystemUiVisibility()|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility()|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|(Build.VERSION.SDK_INT==29?View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION:0));
         }
         setCutout(true);
         WebSettings w=view.getSettings();
@@ -110,12 +114,20 @@ public final class ReaderActivity extends Activity {
                 t=Math.max(t,status.top);l=Math.max(l,status.left);r=Math.max(r,status.right);
             }
             android.graphics.Insets p=in.getInsets(types);
-            root.setPadding(p.left,p.top,p.right,p.bottom);
-            publishSafeArea(Math.max(0,l-p.left),Math.max(0,t-p.top),Math.max(0,r-p.right),Math.max(0,b-p.bottom));
+            int ime=in.getInsets(WindowInsets.Type.ime()).bottom;
+            int mandatory=in.getInsets(WindowInsets.Type.mandatorySystemGestures()).bottom;
+            root.setPadding(p.left,p.top,p.right,ime);
+            int bottom=Math.max(b,Math.max(mandatory,p.bottom));
+            publishSafeArea(Math.max(0,l-p.left),Math.max(0,t-p.top),Math.max(0,r-p.right),Math.max(0,bottom-ime));
             return WindowInsets.CONSUMED;
         }
         root.setPadding(0,0,0,0);
         if(!hideStatus)t=Math.max(t,Math.max(in.getStableInsetTop(),in.getSystemWindowInsetTop()));
+        if(Build.VERSION.SDK_INT==29){
+            l=Math.max(l,in.getSystemWindowInsetLeft());
+            r=Math.max(r,in.getSystemWindowInsetRight());
+            b=Math.max(b,Math.max(in.getSystemWindowInsetBottom(),in.getMandatorySystemGestureInsets().bottom));
+        }
         publishSafeArea(l,t,r,b);
         return in;
     }
@@ -323,7 +335,7 @@ public final class ReaderActivity extends Activity {
                     view.setBackgroundColor(bg);
                     getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bg));
                     getWindow().setStatusBarColor(Color.TRANSPARENT);
-                    getWindow().setNavigationBarColor(bottom);
+                    getWindow().setNavigationBarColor(Build.VERSION.SDK_INT>=29?Color.TRANSPARENT:bottom);
                     if(Build.VERSION.SDK_INT>=30){
                         WindowInsetsController bars=getWindow().getInsetsController();
                         int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
