@@ -80,6 +80,7 @@ struct Home:View {
     @AppStorage("app.appearance") private var mode=AppAppearance.system
     @Environment(\.colorScheme) private var scheme
     @State private var pendingRead:Book?
+    @State private var folderPick=false
     @State private var picking = false
     var body:some View {
         @Bindable var library = library
@@ -88,7 +89,7 @@ struct Home:View {
                 Group {
                     switch tab {
                     case .shelf:
-                        Shelf(find:{path.append(.find)},add:{picking=true})
+                        Shelf(find:{path.append(.find)},add:{picking=true},folder:{folderPick=true})
                     case .stats: ReadingStats()
                     case .awards: Awards()
                     }
@@ -107,7 +108,11 @@ struct Home:View {
             }
         }
         .tint(.accentInk)
-        .overlay { if library.busy { ZStack { Color.black.opacity(0.08).ignoresSafeArea(); ProgressView("正在载入").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) } } }
+        .overlay { if library.busy { ImportStatus(message:library.importStatus) } }
+        .fileImporter(isPresented:$folderPick,allowedContentTypes:[.folder]) { result in
+            do {let url=try result.get();Task {await library.importFolder(url)}}
+            catch {library.message=error.localizedDescription}
+        }
         .preferredColorScheme(mode.scheme)
         .sheet(item:$library.details,onDismiss:{
             if let pendingRead { library.open(pendingRead);self.pendingRead=nil }

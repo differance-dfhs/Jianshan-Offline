@@ -21,7 +21,12 @@ console.log('Testing packaged assets in',out);
  await p.exposeFunction('port',async(op,raw)=>{
  let o=JSON.parse(raw);
  if(op==='write'){files[o.key]=o.value;return ''}
- if(op==='pick'){if(o.kind==='book')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n'+'南山有云。\n'.repeat(110)+'第二章 暮\n青山苍苍。'});
+ if(op==='folderNext'){
+  if(o.known)return JSON.stringify(o.known.includes('h1')?{duplicate:true}:{name:'同名.txt',fileHash:'h1',text:'山有木兮。'});
+  if(o.added)return JSON.stringify({duplicate:true});
+  throw Error('invalid book')
+ }
+ if(op==='pick'){if(o.kind==='folder')return JSON.stringify({count:3,errors:0});if(o.kind==='book')return JSON.stringify({name:'长卷.txt',text:'第一章 晨\n'+'南山有云。\n'.repeat(110)+'第二章 暮\n青山苍苍。'});
  if(o.kind.endsWith('.jpg')){files[o.kind]=fs.readFileSync(pack+'/art/print2.png');return o.kind}}
  if(op==='get'||op==='search'||op==='cover'){errors.push('Unexpected network request');throw Error('Offline test')}
  return ''
@@ -34,10 +39,10 @@ console.log('Testing packaged assets in',out);
  await p.waitForSelector('[data-a="add"]');
  assert(await p.evaluate(()=>!db.books.length&&!Object.keys(db.days).length&&!Object.keys(db.marks).length));
  assert(await p.locator(".island button").evaluateAll(items=>items.length===2&&items[0].offsetTop===items[1].offsetTop));
- await snap("shelf");
+ await wait(600);await snap("shelf");
  await tap("nav:2");await snap("empty-stats");await tap("nav:0");
  await tap("nav:1");assert.equal(await p.locator("#results").innerText(),"");await tap("nav:0");
- await tap("add");await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);
+ await tap("localBook");await p.waitForSelector('#pages p');await p.waitForFunction(()=>ready);
  const imported=await p.evaluate(()=>current.id);
  await p.touchscreen.tap(180,330);await tap("exit");await p.waitForSelector('.rail');
  assert.equal(await p.locator('nav button').count(),3);
@@ -210,6 +215,14 @@ console.log('Testing packaged assets in',out);
  assert(await p.evaluate(()=>current.progress===1&&current.chapter===1));
  await p.evaluate(()=>exitBook());await p.reload();await p.waitForSelector('.rail');
  await p.evaluate(()=>openBook(db.books[0]));await p.waitForFunction(()=>ready&&index===1);
+ await p.evaluate(()=>exitBook());
+ const initialCount=await p.evaluate(()=>db.books.length);
+ await tap('add');await tap('folder');
+ await p.waitForFunction(()=>!importing);
+ assert.equal(await p.evaluate(()=>db.books.length),initialCount+1);
+ assert((await p.locator('#toast').innerText()).includes('导入 1 本 · 重复 1 本 · 失败 1 项'));
+ await tap('add');await tap('folder');await p.waitForFunction(()=>!importing);
+ assert.equal(await p.evaluate(()=>db.books.length),initialCount+1);console.log('PASS batch import, duplicate, broken file');
  assert.equal(errors.length,0);console.log("PASS local migration and fixed page restore");
  }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

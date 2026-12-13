@@ -70,7 +70,7 @@ const progress=b=>b.progress?'已读 '+Math.floor(b.progress*100)+'%':'未读';
 function shelf(){
  app.classList.remove('collapsed');app.ontouchstart=app.ontouchmove=app.ontouchend=app.ontouchcancel=null;
  const a=db.books;hero=clamp(hero,0,Math.max(0,a.length-1));
- app.innerHTML=topbar('书架',ico('nav:1','search','搜索书架')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':empty('书架还是空的')+btn('add','导入本地书籍','primary wide')+ '<p class="sub" style="text-align:center;margin-top:12px">支持 EPUB、PDF、TXT、DOCX 等</p>');
+ app.innerHTML=topbar('书架',ico('nav:1','search','搜索书架')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':emptyShelf());
  if(!a.length)return;
  const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
  app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
@@ -211,8 +211,54 @@ actions.go=()=>{
  localBooks=db.books.filter(b=>norm(b.title+b.author).includes(q));
  $('results').innerHTML=localBooks.map(b=>bookRow(b,'read:'+b.id,progress(b))).join('')||empty('没有匹配的本地书籍')
 };
-actions.add=async()=>{
- const f=JSON.parse(await host('pick',{kind:'book'}));
+actions.add=()=>popup('add','添加书籍',row('localBook','导入本地书籍','file')+row('folder','导入文件夹','folder'));
+function emptyShelf(){
+ const cards=['EPUB','PDF','TXT','DOC'].map((t,i)=>
+  `<div class="paperCard" style="--idx:${i};--x:${(i-1.5)*59}%;--tilt:${(i-1.5)*13}deg;--y:${i===0||i===3?12:0}px">${ic('file')}<b>${t}</b><i></i></div>`
+ ).join('');
+ return `<section class="firstBooks">
+  <div class="paperFan" aria-hidden="true">${cards}</div>
+  <h2>从第一本书开始</h2><p>选一本书，或一次导入整个文件夹</p>
+  ${btn('localBook',ic('plus')+'导入本地书籍','glass pickBook')}
+  ${btn('folder',ic('folder')+'导入文件夹','glass pickFolder')}
+ </section>`
+}
+let importing=false;
+async function pickBooks(batch){
+ if(importing)return;
+ importing=true;closeSheet();
+ const fan=document.querySelector('.paperFan'),status=document.createElement('div');
+ status.className='importStatus';status.setAttribute('role','status');
+ status.innerHTML='<div class="glass"><i></i><b></b></div>';
+ status.querySelector('b').textContent=batch?'正在扫描文件夹':'正在导入书籍';
+ fan?.classList.add('gather');
+ try{
+  if(fan&&!matchMedia('(prefers-reduced-motion: reduce)').matches)await new Promise(resolve=>setTimeout(resolve,190));
+  document.body.appendChild(status);
+  const f=JSON.parse(await host('pick',{kind:batch?'folder':'book'}));
+  if(!batch){
+   const book=await addLocal(f);
+   hero=0;navigate(0);await openBook(book);return
+  }
+  let added,success=0,duplicates=0,errors=f.errors;
+  const known=db.books.map(b=>b.fileHash).filter(Boolean);
+  for(let i=0;i<f.count;i++){
+   status.querySelector('b').textContent='正在导入 '+(i+1)+' / '+f.count;
+   try{
+    const next=host('folderNext',{known:i===0?known:undefined,added});
+    added=undefined;
+    const file=JSON.parse(await next);
+    if(file.duplicate){duplicates++;continue}
+    added=(await addLocal(file)).fileHash;success++
+   }catch(e){errors++}
+  }
+  if(success){hero=0;navigate(0)}
+  toast(!f.count&&!errors?'没有找到支持的书籍':`导入 ${success} 本 · 重复 ${duplicates} 本 · 失败 ${errors} 项`)
+ }finally{importing=false;status.remove();fan?.classList.remove('gather')}
+}
+actions.localBook=()=>pickBooks(false);
+actions.folder=()=>pickBooks(true);
+async function addLocal(f){
  try{
   const result=f.chapters?f:parseBook(f);
   let autoPhoto=f.autoPhoto;
@@ -224,7 +270,10 @@ actions.add=async()=>{
   }
   const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',autoPhoto,fixed:!!f.fixed};
   await save(linkFile(b,'toc.json'),JSON.stringify(result.chapters));
-  db.books.unshift(b);persist();closeSheet();hero=0;navigate(0);openBook(b)
+  b.fileHash=f.fileHash;
+  db.books.unshift(b);
+  try{persist()}catch(e){db.books.shift();throw e}
+  return b
  }catch(e){if(f.id)await host('discard',{key:f.id});throw e}
 };
 function bookPage(key,b,content,actionsHTML){

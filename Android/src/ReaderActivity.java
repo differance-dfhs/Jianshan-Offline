@@ -5,6 +5,7 @@ import android.os.*;
 import android.content.*;
 import android.database.Cursor;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
 import android.graphics.*;
 import android.net.Uri;
 import android.view.*;
@@ -331,6 +332,7 @@ public final class ReaderActivity extends Activity {
                 try{
                     JSONObject o=new JSONObject(raw);String k=o.optString("key"),r="";
                     switch(op){
+                        case "folderNext":r=folderNext(o).toString();break;
                         case "finishImport":r=finishImport(k,o);break;
                         case "section":
                             if(!k.matches("[a-f0-9]{32}"))throw new IOException("无效书籍");
@@ -359,6 +361,10 @@ public final class ReaderActivity extends Activity {
             kind=options.getString("kind");
             pickingJSON=kind.startsWith("paper")&&"json".equals(options.optString("format"));
             pending=id;
+            if(kind.equals("folder")){
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),32);
+                return;
+            }
             if(kind.endsWith(".jpg")&&"album".equals(options.optString("format"))){
                 if(Build.VERSION.SDK_INT>=33){
                     try{
@@ -387,7 +393,8 @@ public final class ReaderActivity extends Activity {
         Uri u=intent.getData();
         disk.execute(()->{
             try{
-                if(mode.equals("book")){reply(id,importBook(u).toString(),null);return;}
+                if(mode.equals("folder")){reply(id,scanFolder(u).toString(),null);return;}
+                if(mode.equals("book")){reply(id,hashedBook(u,false).toString(),null);return;}
                 boolean font=mode.equals("font");
                 byte[] b=bytes(getContentResolver().openInputStream(u),font?100000000:mode.endsWith(".jpg")?40000000:20000000);
                 if(mode.endsWith(".jpg")){image(mode,json?wallpaperBytes(b):b);reply(id,mode,null);return;}
@@ -404,6 +411,56 @@ public final class ReaderActivity extends Activity {
         });
     }
 
+    // Only URIs returned by the system provider for the chosen tree are consumed.
+    private final Deque<Uri> queuedBooks=new ArrayDeque<>();
+    private final Set<String> knownBooks=new HashSet<>();
+    private static final String BOOK_EXT="epub|epubd|equb|fb2|fbz|mobi|azw|azw3|prc|pdb|pdf|cbz|doc|docx|docm|dotx|odt|ott|txt|text|md|markdown|mdown|mkd|rst|org|asciidoc|adoc|tex|rtf|html|htm|xhtml|xht|shtml";
+
+    JSONObject scanFolder(Uri tree)throws Exception{
+        queuedBooks.clear();
+        knownBooks.clear();
+        Deque<String> todo=new ArrayDeque<>();
+        Set<String> seen=new HashSet<>();
+        todo.add(DocumentsContract.getTreeDocumentId(tree));
+        String[] fields={DocumentsContract.Document.COLUMN_DOCUMENT_ID,OpenableColumns.DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE};
+        int errors=0;
+        while(!todo.isEmpty()){
+            String parent=todo.remove();
+            if(!seen.add(parent))continue;
+            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent);
+            try(Cursor c=getContentResolver().query(children,fields,null,null,null)){
+                if(c==null){errors++;continue;}
+                while(c.moveToNext()){
+                    String id=c.getString(0),name=c.getString(1);
+                    if(id==null||name==null||name.startsWith(".")||name.equals("__MACOSX"))continue;
+                    if(DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)))todo.add(id);
+                    else if(name.toLowerCase(Locale.ROOT).matches(".*\\.("+BOOK_EXT+")"))
+                        queuedBooks.add(DocumentsContract.buildDocumentUriUsingTree(tree,id));
+                }
+            }catch(RuntimeException denied){errors++;}
+        }
+        return new JSONObject().put("count",queuedBooks.size()).put("errors",errors);
+    }
+    JSONObject folderNext(JSONObject options)throws Exception{
+        JSONArray hashes=options.optJSONArray("known");
+        if(hashes!=null)for(int i=0;i<hashes.length();i++)knownBooks.add(hashes.getString(i));
+        if(options.has("added"))knownBooks.add(options.getString("added"));
+        return hashedBook(queuedBooks.remove(),true);
+    }
+    JSONObject hashedBook(Uri uri,boolean batch)throws Exception{
+        java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+        try(InputStream in=getContentResolver().openInputStream(uri)){
+            if(in==null)throw new IOException("文件不可用");
+            byte[] buffer=new byte[65536];int total=0,n;
+            while((n=in.read(buffer))!=-1){
+                if((total+=n)>FILE_LIMIT)throw new IOException("请选择 150 MB 以内的文档");
+                digest.update(buffer,0,n);
+            }
+        }
+        String hash=android.util.Base64.encodeToString(digest.digest(),android.util.Base64.NO_WRAP);
+        if(batch&&knownBooks.contains(hash))return new JSONObject().put("duplicate",true);
+        return importBook(uri).put("fileHash",hash);
+    }
     private static final String IMAGES=".*\\.(jpg|jpeg|png|webp|bmp|gif)";
     private static final String PACKS="epub|epubd|equb|zip|fbz|odt|ods|odp|ott|docx|docm|dotx|pptx|pptm|ppsx|xlsx|xlsm|cbz";
     private static final int TEXT_LIMIT=24000000;

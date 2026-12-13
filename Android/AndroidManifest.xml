@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.jianshan.reader.open" android:versionCode="17" android:versionName="1.6.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.jianshan.reader.open" android:versionCode="18" android:versionName="1.6.2">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <application android:label="见山" android:allowBackup="false" android:usesCleartextTraffic="false" android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher" android:theme="@style/Reader" android:hardwareAccelerated="true" android:enableOnBackInvokedCallback="false">
   <activity android:name=".ReaderActivity" android:exported="true" android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode" android:windowSoftInputMode="adjustResize">

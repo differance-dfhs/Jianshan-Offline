@@ -19,6 +19,7 @@ const paths={
  font:'M2 19L8 5l6 14M4 14h8m3 0q6-4 6 1v4m0-3q-7 0-5 3 2 1 5-1',
  check:'M4 12l5 5L20 6',more:'M5 12h.1M12 12h.1M19 12h.1',download:'M12 3v12M7 10l5 5 5-5M4 16v5h16v-5',
  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2',image:'M3 4h18v16H3zM4 16l6-6 5 5 2-2 4 4M16 8h.2',
+ folder:'M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
  file:'M6 2h8l5 5v15H6zM14 2v6h5M9 12h7m-7 4h5',link:'M9 15l6-6M8 10l-3 3a4 4 0 0 0 6 6l3-3m2-2 3-3a4 4 0 0 0-6-6l-3 3',
  swap:'M3 8h17l-4-4M21 16H4l4 4',bin:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'
 };
@@ -49,7 +50,7 @@ function popup(key,title,html,extra=''){
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
 function closeSheet(){reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(true);meter()}
-function backPress(){if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(0);return true}return false}
+function backPress(){if(importing)return true;if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(0);return true}return false}
 actions.dismiss=closeSheet;
 overlay.addEventListener('click',e=>{if(e.target===overlay)closeSheet()});
 document.addEventListener('click',async e=>{

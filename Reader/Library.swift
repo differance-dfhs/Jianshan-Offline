@@ -23,6 +23,7 @@ struct Book: Codable, Identifiable, Equatable {
     var edition:String?
     var dataID:String { edition ?? id }
     var marks:[PageMark]?
+    var fileHash:String?
     var coverFile:String?
     var originalCover:String?
     var fixed:Bool?
@@ -81,6 +82,7 @@ enum Disk {
     var message: String?
     var current:Book?
     var details:Book?
+    var importStatus="正在载入"
     var busy = false
     let history = ReadingHistory()
     private var writable = true
@@ -265,5 +267,49 @@ extension Disk {
         for name in [book.dataID,book.dataID+"-pages",book.dataID+"-body"] {
             try? FileManager.default.removeItem(at:folder.appendingPathComponent(name))
         }
+    }
+}
+
+extension Library {
+    func importFolder(_ folder:URL) async {
+        guard writable,!busy else {return}
+        busy=true;importStatus="正在扫描文件夹…"
+        let access=folder.startAccessingSecurityScopedResource()
+        defer {
+            if access { folder.stopAccessingSecurityScopedResource() }
+            busy=false;importStatus="正在载入"
+        }
+        let scan=await Task.detached { ()->([URL],Int) in
+            var urls=[URL](),errors=0
+            let keys:[URLResourceKey]=[.isRegularFileKey,.isSymbolicLinkKey]
+            guard let it=FileManager.default.enumerator(at:folder,includingPropertiesForKeys:keys,options:[.skipsHiddenFiles,.skipsPackageDescendants],errorHandler:{ _,_ in errors+=1;return true }) else { return ([],1) }
+            for case let url as URL in it {
+                guard LocalFile.bookExtensions.contains(url.pathExtension.lowercased()) else {continue}
+                guard let v=try? url.resourceValues(forKeys:Set(keys)) else {errors+=1;continue}
+                if v.isRegularFile==true && v.isSymbolicLink != true { urls.append(url) }
+            }
+            return (urls.sorted{$0.path.localizedStandardCompare($1.path) == .orderedAscending},errors)
+        }.value
+        var known=Set(state.books.compactMap(\.fileHash))
+        var added=0,duplicates=0,failed=scan.1
+        for (i,url) in scan.0.enumerated() {
+            importStatus="正在导入  \(i+1) / \(scan.0.count)\n"+url.lastPathComponent
+            do {
+                let hashes=known
+                let result=try await Task.detached { () throws -> Book? in
+                    let bytes=try LocalFile.file(url,limit:150_000_000)
+                    let digest=LocalFile.hash(bytes)
+                    if hashes.contains(digest) { return nil }
+                    let (book,chapters)=try LocalFile.readBook(url,bytes:bytes,digest:digest)
+                    do {try Disk.save(chapters,book.dataID)}
+                    catch {Disk.discard(book);throw error}
+                    return book
+                }.value
+                guard let book=result else {duplicates+=1;continue}
+                if let digest=book.fileHash {known.insert(digest)}
+                state.books.insert(book,at:0);added+=1
+            }catch { failed+=1 }
+        }
+        message=scan.0.isEmpty && failed==0 ? "没有找到支持的书籍文件" : "已导入 \(added) 本，跳过重复 \(duplicates) 本，失败 \(failed) 项。"
     }
 }

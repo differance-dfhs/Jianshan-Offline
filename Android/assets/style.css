@@ -296,3 +296,27 @@ body #dock{height:62px;isolation:isolate;box-shadow:var(--lens-shadow),0 10px 30
 body.reading #menu .glass,body.reading #running .glass{background-color:var(--glass)}
 body.reading #sheet.readerPrefs,body.reading #sheet.tocSheet{box-shadow:inset 0 1px 1px var(--lens-glint),0 -14px 50px #14223a17}
 @media (prefers-reduced-motion:reduce){#dock:before,#dock.tracking:before,#dock button{transition:none}}
+
+/* First import */
+.firstBooks{min-height:calc(100vh - 212px - var(--statusTop,0px));display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px 0}
+.paperFan{position:relative;width:min(100%,320px);height:175px;margin-bottom:27px;isolation:isolate}
+.paperFan:before{content:'';position:absolute;inset:-55% -4%;background:radial-gradient(ellipse closest-side,#b6dafe66,transparent);z-index:-1}
+.paperCard{position:absolute;left:35%;width:30%;height:74%;top:10%;padding:14px 10px;display:flex;flex-direction:column;align-items:flex-start;gap:9px;border:1px solid #fffffff0;border-radius:17px;color:#227a6b;background:linear-gradient(148deg,#f4fffb,#beeedf);box-shadow:inset 0 1px 2px #fff,0 12px 22px #17294118,0 2px 6px #253d6015;transform:translate(var(--x),var(--y)) rotate(var(--tilt));transform-origin:center 96%;animation:unfoldPaper .54s cubic-bezier(.21,.82,.22,1.1) calc(45ms * var(--idx)) backwards;transition:transform .22s ease}
+.paperCard:nth-child(2){color:#c7595c;background:linear-gradient(148deg,#fff5f6,#ffccca)}
+.paperCard:nth-child(3){color:#7051ba;background:linear-gradient(148deg,#f9f5ff,#d9caff)}
+.paperCard:nth-child(4){color:#316acc;background:linear-gradient(148deg,#f5fbff,#b6d8ff)}
+.paperCard svg{width:26px;height:26px;stroke-width:1.4}.paperCard b{font-size:14px;letter-spacing:.01em}
+.paperCard i{width:65%;height:4px;background:currentColor;opacity:.23;border-radius:9px;box-shadow:0 9px,0 18px}
+.gather .paperCard{transform:translateY(8px) scale(.86)}
+@keyframes unfoldPaper{from{opacity:0;transform:translateY(14px) scale(.82)}}
+.firstBooks h2{font-size:25px;letter-spacing:.04em}.firstBooks p{font-size:14px;color:var(--sub);margin:7px 0 31px}
+.firstBooks button{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;width:min(248px,96%);min-height:53px;font-weight:600;font-size:16px;border-radius:38px;transition:transform .16s ease;box-shadow:inset 0 1px 1px #ffffffae,0 7px 23px #1f436515,0 1px 4px #1b437711;border:1px solid #93a9c42b}
+.firstBooks button svg{height:21px;width:21px}
+.firstBooks .pickBook{background:linear-gradient(160deg,#4e9eff,#2263db);color:white;box-shadow:inset 0 1px 2px #fff9,0 10px 26px #1463d435}
+.firstBooks .pickFolder{margin-top:14px;color:var(--blue)}
+.importStatus{position:fixed;inset:0;display:grid;place-items:center;z-index:40;background:#18253828;touch-action:none}
+.importStatus div{padding:18px 26px;border-radius:30px;display:flex;align-items:center;gap:12px;background:var(--glass)}
+.importStatus i{border:2px solid var(--hair);border-top-color:var(--blue);width:20px;height:20px;border-radius:50%;animation:scanSpin .85s linear infinite}
+@keyframes scanSpin{to{transform:rotate(1turn)}}
+@media(max-width:350px){.paperFan{transform:scale(.9)}.paperCard{padding-left:6px}.paperCard b{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.paperCard,.importStatus i,.firstBooks button{animation:none;transition:none}.gather .paperCard{transform:translate(var(--x),var(--y)) rotate(var(--tilt))}}

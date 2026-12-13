@@ -23,6 +23,7 @@ extension String {
 }
 import ImageIO
 import JavaScriptCore
+import CryptoKit
 import zlib
 
 // Central-directory sizes let us bound decompression before allocating. No path is extracted.
@@ -115,10 +116,13 @@ enum LocalFile {
         guard let data=try handle.read(upToCount:length),data.count==length,let value=String(data:data,encoding:.utf8) else { throw Issue("章节文件不完整") }
         return value
     }
-    static func readBook(_ url:URL)throws -> (Book,[Chapter]) {
+    static let bookExtensions=Set("epub epubd equb fb2 fbz mobi azw azw3 prc pdb pdf cbz doc docx docm dotx odt ott txt text md markdown mdown mkd rst org asciidoc adoc tex rtf html htm xhtml xht shtml".split(separator:" ").map(String.init))
+    static func hash(_ data:Data)->String { Data(SHA256.hash(data:data)).base64EncodedString() }
+    static func readBook(_ url:URL,bytes:Data?=nil,digest:String?=nil)throws -> (Book,[Chapter]) {
         let ext=url.pathExtension.lowercased()
         var book=Book(title:url.deletingPathExtension().lastPathComponent,author:"本地书籍",art:Int.random(in:1...6))
-        let data=try file(url,limit:150_000_000)
+        let data=try bytes ?? file(url,limit:150_000_000)
+        book.fileHash=digest ?? hash(data)
         let packed=archives.contains(ext) || data.starts(with:[80,75,3,4])
         var payload:[String:Any]=["name":url.lastPathComponent]
         var pages=[String](), archive:BookArchive?

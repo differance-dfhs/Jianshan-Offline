@@ -328,6 +328,7 @@ struct Shelf: View {
     @Environment(\.colorScheme) private var scheme
     let find: ()->Void
     let add: ()->Void
+    let folder: ()->Void
     var sorted: [Book] {
         let books = library.state.books
         switch order {
@@ -350,7 +351,14 @@ struct Shelf: View {
                 HStack(spacing:12) {
                 Button(action:find) { ShelfGlyph("magnifyingglass").frame(width:44,height:46) }.accessibilityLabel("找书").crystal(Circle(),press:true)
                 HStack(spacing:2) {
-                Button(action:add) { ShelfGlyph("plus").frame(width:40,height:46) }.accessibilityLabel("导入本地书籍")
+                Menu {
+                    Button("导入本地书籍",systemImage:"doc.badge.plus",action:add)
+                    Button("导入文件夹",systemImage:"folder.badge.plus",action:folder)
+                } label: { ShelfGlyph("plus").frame(width:40,height:46) }
+                .accessibilityLabel("导入书籍")
+                #if os(macOS)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                #endif
                 Menu {
                     Menu("外观",systemImage:"circle.lefthalf.filled") {
                         Picker("外观",selection:Binding(get:{ mode },set:{ choice in
@@ -374,7 +382,7 @@ struct Shelf: View {
             }.font(.system(size:19,weight:.regular)).buttonStyle(.plain)
             .padding(.leading,22).padding(.trailing,20).padding(.vertical,9)
             if recent.isEmpty {
-                ContentUnavailableView("书架还是空的",systemImage:"books.vertical",description:Text("点右上角 + 导入 EPUB、PDF 等本地书籍。"))
+                ImportShelf(file:add,folder:folder)
             } else if !expanded {
                 showcase(recent).transition(.opacity.combined(with:.scale(scale:0.96)))
             } else {
@@ -464,6 +472,93 @@ struct Shelf: View {
         .onChange(of:library.current?.id) { _,id in if id != nil { rail = 0;expanded=false } }
         .confirmationDialog("移出《\(remove?.title ?? "")》？",isPresented:Binding(get:{remove != nil},set:{if !$0 {remove=nil}}),titleVisibility:.visible,presenting:remove) { book in
             Button("移出书架",role:.destructive) { library.remove(book) }
+        }
+    }
+}
+
+struct ImportShelf:View {
+    let file:()->Void
+    let folder:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
+    @State private var open=false
+    @State private var picking=false
+    private let formats=["EPUB","PDF","TXT","DOC"]
+    private let inks=[0x147b69,0xd75249,0x8056b3,0x306cce]
+    var body:some View {
+        ViewThatFits(in:.vertical) {
+            stack(scale:1)
+            stack(scale:0.68)
+            buttons
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(.horizontal,20)
+        .onAppear { open=true }
+    }
+    private func stack(scale:CGFloat)->some View {
+        VStack(spacing:0) {
+            ZStack {
+                ForEach(0..<4,id:\.self) { i in
+                    let spread=(open && !picking) || reduce
+                    let color=Color(hex:inks[i])
+                    VStack(alignment:.leading,spacing:9) {
+                        Text(formats[i]).font(.system(size:12,weight:.heavy,design:.rounded)).tracking(0.4)
+                        Image(systemName:["book.closed","doc.richtext","text.alignleft","doc.text"][i])
+                            .font(.system(size:21,weight:.medium)).padding(.vertical,4)
+                        ForEach(0..<3,id:\.self) { line in
+                            Capsule().fill(color.opacity(0.32)).frame(width:line==2 ? 34:54,height:3)
+                        }
+                    }.foregroundStyle(color).padding(13)
+                    .frame(width:94,height:128,alignment:.topLeading)
+                    .background(LinearGradient(colors:[.white,color.opacity(0.18)],startPoint:.topLeading,endPoint:.bottomTrailing))
+                    .background(Color.white).clipShape(RoundedRectangle(cornerRadius:16))
+                    .overlay(RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.95),lineWidth:1.3))
+                    .shadow(color:color.opacity(0.18),radius:11,x:-3,y:8)
+                    .rotationEffect(.degrees(spread ? Double(i)*13-19.5:0))
+                    .offset(x:spread ? (CGFloat(i)-1.5)*56:0,y:spread ? (i==0 || i==3 ? 8:-6):8)
+                    .animation(reduce ? nil:.spring(response:picking ? 0.26:0.56,dampingFraction:0.78).delay(picking ? 0:0.04*Double(i)),value:spread)
+                }
+            }.frame(width:300,height:184).scaleEffect(scale).frame(height:184*scale)
+                .background(RadialGradient(colors:[Color.blue.opacity(scheme == .dark ? 0.18:0.09),.clear],center:.center,startRadius:0,endRadius:158))
+                .accessibilityHidden(true)
+            Text("从第一本书开始").font(.system(size:23,weight:.semibold,design:.serif)).padding(.top,13)
+            Text("选一本书，或一次导入整个文件夹").font(.subheadline).foregroundStyle(.secondary).padding(.top,8)
+            buttons.padding(.top,25)
+        }.padding(.bottom,18)
+    }
+    private var buttons:some View {
+        VStack(spacing:12) {
+            Button { pick(file) } label:{
+                Label("导入本地书籍",systemImage:"plus").font(.headline)
+                    .frame(maxWidth:.infinity).frame(height:52).foregroundStyle(.white)
+                    .background(LinearGradient(colors:[Color(hex:0x539bff),Color(hex:0x245bdf)],startPoint:.topLeading,endPoint:.bottomTrailing),in:Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.45))).shadow(color:.blue.opacity(0.2),radius:10,y:5)
+            }
+            Button { pick(folder) } label:{
+                Label("导入文件夹",systemImage:"folder.badge.plus").font(.system(size:16,weight:.medium))
+                    .frame(maxWidth:.infinity).frame(height:50).crystal(Capsule(),press:true)
+            }
+        }.buttonStyle(.plain).frame(maxWidth:265).disabled(picking)
+    }
+    private func pick(_ action:@escaping ()->Void) {
+        if reduce {action();return}
+        picking=true
+        Task { @MainActor in
+            try? await Task.sleep(for:.milliseconds(210))
+            action()
+            try? await Task.sleep(for:.milliseconds(370))
+            picking=false
+        }
+    }
+}
+
+struct ImportStatus:View {
+    let message:String
+    var body:some View {
+        ZStack {
+            Color.black.opacity(0.13).ignoresSafeArea()
+            VStack(spacing:15) {
+                ProgressView()
+                Text(message).font(.subheadline.weight(.medium)).multilineTextAlignment(.center).monospacedDigit().lineLimit(3)
+            }.padding(25).frame(maxWidth:270).crystal(RoundedRectangle(cornerRadius:27))
         }
     }
 }
