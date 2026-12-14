@@ -65,3 +65,15 @@ const word=parseBook({name:'test.docx',files:{
 assert.equal(word.covers[0],'word/media/hero.jpg');
 assert.equal(parseBook({name:'test.txt',text:'纯文字'}).covers.length,0);
 console.log('PASS EPUB 2/3, EPUBD, EQUB, SVG, image-only detection, DOCX covers and plain fallback');
+for(const v of [2,3]){
+ const nav=v===3?'nav.xhtml':'book.ncx'
+ const files={
+ 'OPS/p.opf':'<manifest><item id="t" href="menu/'+nav+'" '+(v===3?'properties="nav"':'')+'/><item id="a" href="x%20x.xhtml"/><item id="b" href="b.xhtml"/></manifest><spine toc="t">'+(v===3?'<itemref idref="t"/>':'')+'<itemref idref="a"/><itemref idref="b"/></spine>',
+ ['OPS/menu/'+nav]:v===3?'<nav epub:type="toc"><ol><li><a href="../x%20x.xhtml#p">甲</a><ol><li><a href="../x%20x.xhtml#q"><span>乙</span></a></li></ol></li></ol></nav><nav epub:type="page-list"><a href="../b.xhtml">9</a></nav>':'<ncx:navMap><navPoint><navLabel><text>甲</text></navLabel><content src="../x%20x.xhtml#p"/><navPoint><navLabel><text>乙</text></navLabel><content src="../x%20x.xhtml#q"/></navPoint></navPoint></ncx:navMap>',
+ 'OPS/x x.xhtml':'<body><section id="p"><h2>甲</h2><p>正文一</p></section><a name="q"></a>正文二</body>',
+ 'OPS/b.xhtml':'<body><h1>丙</h1>正文三</body>'
+ };
+ const b=check('epub','',files)
+ assert.deepEqual(Array.from(b.chapters,c=>c.title+c.text),['甲正文一','乙正文二','丙正文三'])
+}
+console.log('EPUB 2 NCX + EPUB 3 NAV passed')

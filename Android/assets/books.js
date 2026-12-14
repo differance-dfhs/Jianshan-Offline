@@ -110,15 +110,83 @@ function parseBook({name,text='',files={},binary='',images=[],sections={},wordSi
   for(const m of opf.match(/<meta\b[^>]*>/gi)||[])if(attr(m,'name').toLowerCase()==='cover')picture(pkg,items.get(attr(m,'content')));
   for(const m of opf.match(/<reference\b[^>]*>/gi)||[])if(attr(m,'type')==='cover')picture(pkg,attr(m,'href'));
   for(const [id,href] of items)if(/cover|封面/i.test(id+' '+href))picture(pkg,href);
-  let i=0;
+  // The spine defines reading order. NAV / NCX describe labels and offsets within each document.
+  const targets=new Map(),navPages=new Set();
+  function locate(base,href){
+   if(!href||/^(?:[a-z]+:|\/\/)/i.test(href))return '';
+   try{return ref(base,href.split('?')[0])}catch{return ''}
+  }
+  function link(base,href,label){
+   const path=locate(base,href);
+   if(!path||!label)return;
+   let fragment=href.split('#')[1]||'';
+   try{fragment=decodeURIComponent(fragment)}catch{}
+   if(!targets.has(path))targets.set(path,new Map());
+   const links=targets.get(path);
+   if(!links.has(fragment))links.set(fragment,label.replace(/\s+/g,' ').trim())
+  }
+  for(const item of manifest){
+   if(!attr(item,'properties').split(/\s+/).includes('nav'))continue;
+   const base=locate(pkg,attr(item,'href'));
+   for(const nav of xml(files[base]||'').match(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi)||[]){
+    if(!/\b(?:toc|doc-toc)\b/i.test(nav.split('>')[0]))continue;
+    navPages.add(base);
+    for(const a of nav.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi))link(base,attr(a[1],'href'),plain(a[2]))
+   }
+  }
+  const toc=attr((opf.match(/<spine\b[^>]*>/i)||[''])[0],'toc');
+  for(const item of manifest){
+   if(!(toc&&attr(item,'id')===toc)&&!/ncx/i.test(attr(item,'media-type')+' '+attr(item,'href')))continue;
+   const base=locate(pkg,attr(item,'href'));
+   const map=content(xml(files[base]||''),'navMap');
+   for(const point of map.split(/<navPoint\b/i).slice(1)){
+    const src=attr((point.match(/<content\b[^>]*>/i)||[''])[0],'src');
+    link(base,src,plain(content(point,'navLabel')))
+   }
+  }
+  const order=new Set();
   for(const el of content(opf,'spine').match(/<itemref\b[^>]*>/gi)||[]){
-   const href=items.get(attr(el,'idref'));if(!href)fail('EPUB 阅读顺序不完整');
-   const path=ref(pkg,href);
+   const href=items.get(attr(el,'idref'));if(!href)continue;
+   const path=locate(pkg,href);
+   if(path&&!navPages.has(path))order.add(path)
+  }
+  if(!order.size)for(const path of targets.keys())order.add(path);
+  if(!order.size)for(const href of items.values()){
+   const path=locate(pkg,href);
+   if(/\.x?html?$/i.test(path)&&!navPages.has(path))order.add(path)
+  }
+  let i=0;
+  for(const path of order){
    if(available.has(path)){candidate(path);continue}
-   if(Object.prototype.hasOwnProperty.call(sections,path)){chapters.push(...sections[path]);continue}
+   const links=targets.get(path)||new Map();
+   if(Object.prototype.hasOwnProperty.call(sections,path)){
+    const parts=sections[path],label=links.values().next().value;
+    if(parts.length&&label)parts[0].title=label;
+    chapters.push(...parts);continue
+   }
    if(/\.(?:svg|jpe?g|png)$/i.test(path)&&!files[path])continue;
-   const markup=need(path);
-   illustrations(path,markup);html(markup,'第 '+(++i)+' 节')
+   const markup=xml(need(path));illustrations(path,markup);
+   const fallback='第 '+(++i)+' 节';
+   const body=content(markup,'body')||markup;
+   const cuts=new Map();
+   if(links.has(''))cuts.set(0,links.get(''));
+   if(links.size)for(const tag of body.matchAll(/<[a-z][^>]*\s(?:id|name)\s*=[^>]*>/gi)){
+    const key=attr(tag[0],'id')||attr(tag[0],'name');
+    if(key&&links.has(key))cuts.set(tag.index,links.get(key))
+   }
+   if(!cuts.size&&links.size)cuts.set(0,links.values().next().value);
+   if(!cuts.size){
+    const hs=Array.from(body.matchAll(/<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi));
+    if(hs.length<2){html(markup,fallback);continue}
+    for(const h of hs)cuts.set(h.index,plain(h[2]))
+   }
+   const points=[...cuts.keys()];
+   const prefix=plain(body.slice(0,points[0]));
+   if(prefix)add(fallback,prefix);
+   for(let k=0;k<points.length;k++){
+    const label=cuts.get(points[k]),raw=plain(body.slice(points[k],points[k+1]));
+    add(label,raw.startsWith(label+'\n')?raw.slice(label.length+1):raw)
+   }
   }
  }else if(['docx','docm','dotx','doc'].includes(ext)&&!binary&&!wordSize){
   title=plain(content(xml(files['docProps/core.xml']||''),'title'));

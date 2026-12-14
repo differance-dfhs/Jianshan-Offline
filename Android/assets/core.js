@@ -3,10 +3,11 @@ const $=q=>document.getElementById(q),app=$('app'),dock=$('dock'),overlay=$('ove
 const paths={
  trophy:'M6 3h12v5a6 6 0 0 1-12 0zM6 5H3v2a5 5 0 0 0 5 5M18 5h3v2a5 5 0 0 1-5 5M12 14v5M8 21h8',
  edit:'M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3',
+ listen:'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v8H5q-2 0-2-2zM21 13h-4v8h2q2 0 2-2z',
  instant:'M6 2h12q2 0 2 2v16q0 2-2 2H6q-2 0-2-2V4q0-2 2-2M9 18h6',
- smooth:'M9 4h10q2 0 2 2v14q0 2-2 2H9q-2 0-2-2V6q0-2 2-2M3 17V4q0-2 2-2h11',
+ smooth:'M7 11V6q0-2 2-2h10q2 0 2 2v14q0 2-2 2H9q-2 0-2-2v-1M2 14h13m-3-3 3 3-3 3M3 17V4q0-2 2-2h11',
  curl:'M12 22H6q-2 0-2-2V4q0-2 2-2h12q2 0 2 2v10q-2 5-8 8q2-9 8-8',
- vertical:'M12 2v20M7 7l5-5 5 5M7 17l5 5 5-5',
+ vertical:'M6 6l6-4 6 4M5 10h14M5 14h14M6 18l6 4 6-4',
  shelf:'M4 3h4v18H4zM10 3h3v18h-3zM15 4l3-1 4 17-3 1z',
  search:'M17 17l4 4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0',
  stats:'M4 20V10h3v10zM11 20V4h3v16zM18 20v-7h3v7z',
@@ -49,7 +50,7 @@ function popup(key,title,html,extra=''){
  sheet.classList.remove('bookPage','readerPrefs','tocSheet');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
-function closeSheet(){reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(true);meter()}
+function closeSheet(){reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(false);meter()}
 function backPress(){if(importing)return true;if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(0);return true}return false}
 actions.dismiss=closeSheet;
 overlay.addEventListener('click',e=>{if(e.target===overlay)closeSheet()});
@@ -60,8 +61,10 @@ document.addEventListener('click',async e=>{
   handle(ex)
  }
 });
-const defaults={font:0,weight:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
-const db=JSON.parse(localStorage.getItem('library')||'null')||{books:[],marks:{},days:{},prefs:{...defaults},list:false};
+const defaults={gray:38,simplify:false,upright:false,font:0,weight:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
+const snapshot=ReaderHost.largeLibrary?.();
+let largeLibrary=!!snapshot;
+const db=JSON.parse(snapshot||localStorage.getItem('library')||'null')||{books:[],marks:{},days:{},prefs:{...defaults},list:false};
 db.books=db.books.filter(b=>b.kind==='local');
 delete db.history;
 for(const group of db.awards||[])for(const item of Object.values(group.entries)){
@@ -72,8 +75,18 @@ if(!db.systemFontOnly){
  db.prefs.font=Math.max(0,(db.prefs.font||0)-1);
  db.systemFontOnly=true
 }
-const pref=db.prefs, persist=()=>localStorage.setItem('library',JSON.stringify(db));
-persist();
+const pref=db.prefs;
+function persist(){
+ const value=JSON.stringify(db);
+ if(!largeLibrary){
+  try{localStorage.setItem('library',value);return}
+  catch(error){if(!ReaderHost.saveLargeLibrary)throw error}
+ }
+ if(!ReaderHost.saveLargeLibrary(value))throw Error('书架保存失败，请检查剩余存储空间');
+ largeLibrary=true;
+ localStorage.removeItem('library')
+}
+for(const [key,value] of Object.entries(defaults))if(pref[key]===undefined)pref[key]=value;
 if(pref.weight===undefined)pref.weight=0;
 if(pref.paragraphGap===undefined)pref.paragraphGap=defaults.paragraphGap;
 if(pref.extendCutout===undefined)pref.extendCutout=true;
@@ -84,7 +97,7 @@ function cover(b,w=0){
  const art=b.art||1;
  const url=b.photo||b.autoPhoto;
  return `<div class="cover art${art}" style="${w?'width:'+w+'px;':''}${art<7?'background-image:url(art/print'+art+'.png)':''}">
- <em class="${[1,3,6].includes(art)&&b.title.length<7?'vert':''}">${esc(b.title)}</em>${url?'<img alt="" src="'+esc(localImg(url))+'">':''}</div>`
+ <em class="${[1,3,6].includes(art)&&b.title.length<7?'vert':''}">${esc(b.title)}</em>${url?'<img loading="lazy" decoding="async" alt="" src="'+esc(localImg(url))+'">':''}</div>`
 }
 function bookRow(b,a,hint='',more=''){
  return `<div class="flex">${btn(a,cover(b)+(tab===0&&db.list&&!dialog?awardBadge(b):'')+`<div class="grow"><h3 class="cut">${esc(b.title)}</h3><div class="sub cut">${esc(b.author||'未知作者')}</div><small>${esc(hint)}</small></div>`,'rowbook grow')}${more}</div>`

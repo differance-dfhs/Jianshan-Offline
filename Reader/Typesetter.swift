@@ -83,6 +83,9 @@ enum Paper: Int, CaseIterable, Codable {
 struct Typography: Equatable, Codable {
     var font = 0
     var fontSchema:Int? = 2
+    var gray:Double?
+    var upright:Bool?
+    var simplify:Bool?
     var weight:Double? = 0
     var size:Double = 19
     var kern:Double = 0.5
@@ -99,6 +102,7 @@ struct PageLayout: Equatable {
     let scroll:Bool
 }
 struct Typesetter {
+    let frameOptions:CFDictionary?
     let engine: CTFramesetter
     let rect:CGPath
     let opening:CGPath
@@ -120,6 +124,12 @@ struct Typesetter {
     }
 
     init(title:String,body:String,bounds:CGSize,style:Typography,faces:[String]?=nil,scroll:Bool=false) {
+        let vertical=style.upright==true
+        let options:CFDictionary?=vertical ? [kCTFrameProgressionAttributeName:CTFrameProgression.rightToLeft.rawValue] as CFDictionary:nil
+        frameOptions=options
+        func display(_ text:String)->String {
+            style.simplify==true ? (text.applyingTransform(StringTransform("Traditional-Simplified"),reverse:false) ?? text):text
+        }
         frames.countLimit=5
         let heading = NSMutableParagraphStyle()
         // Only the opening frame reserves headroom. Keep the original string offsets for bookmarks.
@@ -134,30 +144,31 @@ struct Typesetter {
         paragraph.paragraphSpacing = style.paragraphGap ?? (style.spacing + 4)
         paragraph.firstLineHeadIndent = (style.size + style.kern)*2
         let names=faces ?? Self.families(style.font),family=names[0]
-        let color = style.paper.ink.cgColor ?? CGColor(gray:0.16,alpha:1)
+        let color = style.paper == .night ? (style.paper.ink.cgColor ?? CGColor(gray:0.75,alpha:1)):CGColor(gray:(style.gray ?? 39)/255,alpha:1)
         rule=color.copy(alpha:0.68) ?? color
         let titleFace=names[1]
         let titleSize=min(compact ? 22.0:30.0,max(22,style.size+8))
-        let data = NSMutableAttributedString(string:title+"\n",attributes:[
+        let data = NSMutableAttributedString(string:display(title)+"\n",attributes:[
             .font:CTFontCreateWithName(titleFace as CFString,titleSize,nil),.kern:1.2,
             .paragraphStyle:heading,.foregroundColor:color])
         start = data.length
-        let lines = body.split(separator:"\n").map { String($0).clean }.filter { !$0.isEmpty }
+        let lines = display(body).split(separator:"\n").map { String($0).clean }.filter { !$0.isEmpty }
         data.append(NSAttributedString(string:lines.joined(separator:"\n"),attributes:[
             .font:CTFontCreateWithName(family as CFString,style.size,nil),.kern:style.kern,
             .strokeWidth:-min(5,max(0,style.weight ?? 0))*0.56,
             .paragraphStyle:paragraph,.foregroundColor:color]))
+        if vertical {data.addAttribute(.verticalGlyphForm,value:1,range:NSRange(location:0,length:data.length))}
         content = data
         let framesetter = CTFramesetterCreateWithAttributedString(data)
         engine = framesetter
         let path = CGPath(rect:CGRect(origin:.zero,size:bounds),transform:nil)
         rect = path
-        let firstSize=CGSize(width:bounds.width,height:bounds.height-min(bounds.height*0.4,max(42,bounds.height*0.18)))
+        let firstSize=vertical ? CGSize(width:bounds.width*0.84,height:bounds.height):CGSize(width:bounds.width,height:bounds.height-min(bounds.height*0.4,max(42,bounds.height*0.18)))
         let first=CGPath(rect:CGRect(origin:.zero,size:firstSize),transform:nil)
         opening=first
         var offset = 0
         while offset<data.length {
-            let frame = CTFramesetterCreateFrame(framesetter,CFRange(location:offset,length:0),offset==0 ? first:path,nil)
+            let frame = CTFramesetterCreateFrame(framesetter,CFRange(location:offset,length:0),offset==0 ? first:path,options)
             let r = CTFrameGetVisibleStringRange(frame)
             guard r.length>0 else { break }
             if Task.isCancelled { break }
@@ -183,7 +194,7 @@ struct Typesetter {
     func frame(_ page:Int)->CTFrame {
         let key=NSNumber(value:page)
         if let hit=frames.object(forKey:key) {return hit.value}
-        let value=CTFramesetterCreateFrame(engine,CFRange(location:ranges[page].location,length:0),page==0 ? opening:rect,nil)
+        let value=CTFramesetterCreateFrame(engine,CFRange(location:ranges[page].location,length:0),page==0 ? opening:rect,frameOptions)
         frames.setObject(FrameBox(value),forKey:key)
         return value
     }
@@ -201,6 +212,13 @@ extension Typesetter {
               let last=lines.lastIndex(where:{CTLineGetStringRange($0).location < self.start}) else { return }
         var point=CGPoint.zero
         CTFrameGetLineOrigins(frame,CFRange(location:last,length:1),&point)
+        if frameOptions != nil {
+            let x=point.x-ruleGap
+            guard x>0 else{return}
+            cg.setStrokeColor(rule);cg.setLineWidth(0.75)
+            cg.move(to:CGPoint(x:x,y:0));cg.addLine(to:CGPoint(x:x,y:size.height));cg.strokePath()
+            return
+        }
         let y=point.y-self.ruleGap
         guard y>1 else { return }
         cg.setStrokeColor(self.rule);cg.setLineWidth(0.75)
@@ -293,14 +311,14 @@ enum WallpaperFile {
     }
 }
 
-@MainActor @Observable final class PageWallpaper {
-    private(set) var image:CGImage?
-    private(set) var working = false
+@MainActor final class PageWallpaper:ObservableObject {
+    @Published private(set) var image:CGImage?
+    @Published private(set) var working = false
     private let defaults:UserDefaults
-    var strength:Double {
+    @Published var strength:Double {
         didSet { defaults.set(strength,forKey:"wallpaperStrength") }
     }
-    var enabled:Bool {
+    @Published var enabled:Bool {
         didSet { defaults.set(enabled,forKey:"wallpaperEnabled") }
     }
     init(defaults:UserDefaults = .standard) {
@@ -328,7 +346,7 @@ enum WallpaperFile {
 
 struct ReadingBackground:View {
     let paper:Paper
-    let wallpaper:PageWallpaper
+    @ObservedObject var wallpaper:PageWallpaper
     var body:some View {
         paper.background.overlay {
             if wallpaper.enabled, let image = wallpaper.image {
@@ -336,7 +354,7 @@ struct ReadingBackground:View {
                     Image(decorative:image,scale:1).resizable().scaledToFill()
                         .frame(width:proxy.size.width,height:proxy.size.height)
                         .clipped()
-                        .opacity(wallpaper.strength * (paper == .night ? 0.65:1))
+                        .opacity(wallpaper.strength)
                 }
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
@@ -345,7 +363,7 @@ struct ReadingBackground:View {
 
 struct BackgroundControls:View {
     let style:Typography
-    @Bindable var wallpaper:PageWallpaper
+    @ObservedObject var wallpaper:PageWallpaper
     @State private var photo:PhotosPickerItem?
     @State private var files = false
     @State private var problem:String?
@@ -367,7 +385,7 @@ struct BackgroundControls:View {
                 HStack {
                     Text(wallpaper.enabled ? "淡一点":"使用已选图片").font(.footnote).foregroundStyle(.secondary)
                     if wallpaper.enabled {
-                        Slider(value:$wallpaper.strength,in:0.05...0.60,step:0.01).accessibilityLabel("背景图片浓度")
+                        Slider(value:$wallpaper.strength,in:0...1,step:0.01).accessibilityLabel("背景图片浓度")
                         Text(wallpaper.strength,format:.percent.precision(.fractionLength(0))).font(.caption.monospacedDigit())
                     } else { Spacer() }
                     Button(wallpaper.enabled ? "纯色":"启用") { wallpaper.enabled.toggle() }.font(.subheadline)
@@ -386,7 +404,7 @@ struct BackgroundControls:View {
             case .failure(let error): problem=error.localizedDescription
             }
         }
-        .onChange(of:photo) { _,item in
+        .readerChange(of:photo) { _,item in
             guard let item else { return }
             Task {
                 await apply {
@@ -462,7 +480,7 @@ struct ReadingOptions:View {
     @AppStorage("reader.volume") private var volume=false
     @AppStorage("reader.bothNext") private var bothNext=false
     @AppStorage("reader.turnStyle") private var turnStyle=TurnStyle.smooth
-    @Bindable var wallpaper:PageWallpaper
+    @ObservedObject var wallpaper:PageWallpaper
     @State private var chooseFont=false
     @State private var pickFont=false
     @State private var fontProblem:String?
@@ -517,13 +535,13 @@ struct ReadingOptions:View {
         Group {
             HStack(spacing:8) {
                 ForEach(TurnStyle.allCases,id:\.self) { item in
-                    Button { turnStyle=item } label:{
+                    Button { if item == .vertical { style.upright=false };turnStyle=item } label:{
                         VStack(spacing:9) {
-                            item.glyph.stroke(style:StrokeStyle(lineWidth:1.15,lineCap:.round,lineJoin:.round))
+                            Image(systemName:["rectangle","rectangle.portrait.on.rectangle.portrait","book","arrow.up.arrow.down"][TurnStyle.allCases.firstIndex(of:item) ?? 0]).font(.system(size:23,weight:.light))
                                 .frame(width:24,height:24).accessibilityHidden(true)
                             Text(item.title).font(.system(size:14,weight:turnStyle==item ? .medium:.regular))
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                            Capsule().fill(turnStyle==item ? accent:Color.clear).frame(width:18,height:2)
+                            Capsule().fill(turnStyle==item ? accent:Color.clear).frame(width:14,height:2)
                         }.frame(maxWidth:.infinity,minHeight:79).contentShape(Rectangle())
                             .foregroundStyle(turnStyle==item ? accent:Color.primary.opacity(0.68))
                     }.buttonStyle(.plain).accessibilityAddTraits(turnStyle==item ? .isSelected:[])
@@ -560,14 +578,19 @@ struct ReadingOptions:View {
                         swatch(paper)
                     }
                 }
-            }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize,axes:.horizontal)
-            .onChange(of:currentPaper,initial:true) { _,id in
+            }.scrollIndicators(.hidden)
+            .readerChange(of:currentPaper,initial:true) { _,id in
                 if let id { proxy.scrollTo(id) }
             }
         }.frame(height:46)
     }
     private var display:some View {
         Group {
+            Toggle("竖排 · 从右向左",isOn:Binding(get:{style.upright==true},set:{style.upright=$0;if $0 && turnStyle == .vertical {turnStyle = .smooth}})).frame(minHeight:46)
+            Toggle("繁体转简体",isOn:Binding(get:{style.simplify==true},set:{style.simplify=$0})).frame(minHeight:46)
+            if style.paper != .night {
+                row("灰度",Binding(get:{style.gray ?? 39},set:{style.gray=$0}),0...128,1)
+            }
             HStack { Text("隐藏系统状态栏");Spacer();Toggle("隐藏系统状态栏",isOn:$hideStatus).labelsHidden() }.frame(minHeight:46)
             HStack { Text("常驻书名操作栏");Spacer();Toggle("常驻书名操作栏",isOn:$pinned).labelsHidden() }.frame(minHeight:46)
             Divider()
@@ -630,7 +653,7 @@ struct ReadingOptions:View {
                 #endif
             }
             VStack(spacing:4) {
-                row("字号",$style.size,14...32,1)
+                row("字号",$style.size,12...56,1)
                 row("字重",Binding(get:{ style.weight ?? 0 },set:{ style.weight=$0 }),0...5,1)
                 row("行距",$style.spacing,2...18,1)
                 row("段距",Binding(get:{ style.paragraphGap ?? 13 },set:{ style.paragraphGap=$0 }),0...36,1)

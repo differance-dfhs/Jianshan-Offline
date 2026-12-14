@@ -53,8 +53,8 @@ function shelfTint(aura){
 function appTheme(){
  const dark=isDark();
  if(pref.theme!==4)pref.dayPaper=pref.theme;
- // The shelf follows the app. Only the reader uses a manual night/day choice.
- pref.theme=(pref.readerNight??dark)?4:(pref.dayPaper||0);
+
+ pref.theme=dark?4:(pref.dayPaper||0);
  if(current){appearance();if(!menu.hidden)showMenu(true);return}
  document.body.classList.toggle('night',dark);
  if(document.body.classList.contains('onShelf'))shelfTint();
@@ -67,14 +67,19 @@ actions.more=()=>popup('more','书架设置',row('skin','外观','moon','<small>
 actions.skin=()=>popup('skin','外观',Object.entries(modes).map(([key,title])=>row('mode:'+key,title,key==='night'?'moon':key==='day'?'sun':'clock',(pref.mode||'system')===key?ic('check'):'<span></span>')).join(''));
 actions.mode=mode=>{pref.mode=mode;delete pref.readerNight;appTheme();persist();closeSheet()};
 const progress=b=>b.progress?'已读 '+Math.floor(b.progress*100)+'%':'未读';
+let shelfPage=0;
+actions.shelfPage=d=>{shelfPage+=Number(d);shelf();scrollTo(0,0)};
 function shelf(){
  app.classList.remove('collapsed');app.ontouchstart=app.ontouchmove=app.ontouchend=app.ontouchcancel=null;
  const a=db.books;hero=clamp(hero,0,Math.max(0,a.length-1));
  app.innerHTML=topbar('书架',ico('nav:1','search','搜索书架')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':emptyShelf());
  if(!a.length)return;
+ shelfPage=clamp(shelfPage,0,Math.ceil(a.length/60)-1);
+ const visible=a.slice(shelfPage*60,shelfPage*60+60);
  const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
  app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
- (db.list?a.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+a.map(b=>btn('read:'+b.id,cover(b)+awardBadge(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
+ (db.list?visible.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+visible.map(b=>btn('read:'+b.id,cover(b)+awardBadge(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
+ if(!folded&&a.length>60)app.innerHTML+='<div class="flex space">'+(shelfPage?btn('shelfPage:-1','上一组','pill glass'):'')+'<small>'+(shelfPage+1)+' / '+Math.ceil(a.length/60)+'</small>'+(visible.at(-1)!==a.at(-1)?btn('shelfPage:1','下一组','pill glass'):'')+'</div>';
  document.body.classList.add('onShelf');shelfTint();
  app.classList.toggle('collapsed',folded);
  if(folded){heroView();wireRail()}
@@ -204,12 +209,20 @@ actions.layout=()=>{closeSheet();folded=false;db.list=!db.list;persist();shelf()
 
 function find(){
  app.innerHTML=topbar('搜索书架',ico('nav:0','close','关闭'))+'<div class="flex"><input type="search" id="query" placeholder="书名或作者">'+btn('go','搜索','pill glass')+'</div><div id="results"></div>';
- $('query').oninput=actions.go;$('query').focus()
+ const select=document.createElement('select');select.id='dir';select.className='glass pill';select.setAttribute('aria-label','按目录浏览');
+ select.add(new Option('所有目录',''));
+ for(const folder of [...new Set(db.books.map(b=>b.folder||'未分类'))].sort())select.add(new Option(folder,folder));
+ $('results').before(select);select.onchange=actions.go;
+ $('query').oninput=actions.go;$('query').focus();actions.go()
 }
-actions.go=()=>{
+actions.go=()=>{searchPage=0;renderMatches()};
+let searchPage=0;
+actions.matches=d=>{searchPage+=+d;renderMatches();scrollTo(0,0)};
+function renderMatches(){
  const q=norm($('query').value);
- localBooks=db.books.filter(b=>norm(b.title+b.author).includes(q));
- $('results').innerHTML=localBooks.map(b=>bookRow(b,'read:'+b.id,progress(b))).join('')||empty('没有匹配的本地书籍')
+ localBooks=db.books.filter(b=>(!$("dir").value||$("dir").value===(b.folder||"未分类"))&&norm(b.title+b.author).includes(q));
+ $('results').innerHTML=localBooks.slice(searchPage*60,searchPage*60+60).map(b=>bookRow(b,'read:'+b.id,progress(b))).join('')||empty('没有匹配的本地书籍');
+ $('results').innerHTML+=(searchPage?btn('matches:-1','上一组','pill glass'):'')+(localBooks.length>(searchPage+1)*60?btn('matches:1','下一组','pill glass'):'')
 };
 actions.add=()=>popup('add','添加书籍',row('localBook','导入本地书籍','file')+row('folder','导入文件夹','folder'));
 function emptyShelf(){
@@ -270,7 +283,7 @@ async function addLocal(f){
   }
   const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',autoPhoto,fixed:!!f.fixed};
   await save(linkFile(b,'toc.json'),JSON.stringify(result.chapters));
-  b.fileHash=f.fileHash;
+  b.folder=f.folder;b.fileHash=f.fileHash;
   db.books.unshift(b);
   try{persist()}catch(e){db.books.shift();throw e}
   return b

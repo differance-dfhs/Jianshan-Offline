@@ -8,16 +8,18 @@ extension Color {
 private enum ShelfImages {
     static let cache:NSCache<NSURL,CGImage> = {
         let cache=NSCache<NSURL,CGImage>()
-        cache.totalCostLimit=36*1024*1024
+        cache.countLimit=64
+        cache.totalCostLimit=22*1024*1024
         return cache
     }()
-    static func image(_ url:URL)->CGImage? {
-        if let image=cache.object(forKey:url as NSURL) { return image }
+    static func image(_ url:URL,small:Bool=false)->CGImage? {
+        let key=small ? url.appendingPathExtension("thumbnail"):url
+        if let image=cache.object(forKey:key as NSURL) { return image }
         let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:1024]
+            kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:small ? 320:896]
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
               let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return nil }
-        cache.setObject(image,forKey:url as NSURL,cost:image.height*image.bytesPerRow)
+        cache.setObject(image,forKey:key as NSURL,cost:image.height*image.bytesPerRow)
         return image
     }
 }
@@ -30,7 +32,7 @@ struct Cover: View {
                     let width = g.size.width
                     ZStack {
                         if let name = book.coverFile,
-                           let image = ShelfImages.image(Disk.folder.appendingPathComponent(name)) {
+                           let image = ShelfImages.image(Disk.folder.appendingPathComponent(name),small:width<155) {
                             Image(decorative:image,scale:1).resizable().scaledToFill()
                                 .frame(width:width,height:g.size.height).clipped()
                         } else if book.art >= 7 { modern(width) }
@@ -147,7 +149,7 @@ private struct ShelfGlyph:View {
 
 struct BookRail:View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @Environment(\.accessibilityReduceMotion) private var reduce
     let books:[Book]
     @Binding var selection:Int
@@ -249,7 +251,7 @@ struct BookRail:View {
                     Capsule().fill(Color.primary.opacity(i==center ? 0.68:0.17)).frame(width:i==center ? 15:4,height:4)
                 } }
             }.padding(.top,16)
-        }.sensoryFeedback(.selection,trigger:center)
+        }.selectionFeedback(center)
     }
     func settle(_ n:Int) {
         withAnimation(reduce ? nil:.spring(duration:0.31,bounce:0.04)) {
@@ -272,7 +274,7 @@ struct Shelf: View {
     @State private var atTop=true
     @State private var beganAtTop:Bool?
     @AppStorage("app.appearance") private var mode=AppAppearance.system
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @AppStorage("listMode") private var list = false
     @State private var remove: Book?
     @State private var order = 0
@@ -282,7 +284,7 @@ struct Shelf: View {
     @State private var previousTint:Color?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func fold(_ value:Bool) {
-        withAnimation(reduceMotion ? nil:.snappy(duration:0.36)) { expanded=value }
+        withAnimation(reduceMotion ? nil:.easeInOut(duration:0.36)) { expanded=value }
     }
     private var foldButton:some View {
         Button { fold(!expanded) } label:{
@@ -389,12 +391,12 @@ struct Shelf: View {
                 HStack {
                     foldButton
                     Spacer()
-                    Button { withAnimation(.snappy) { list.toggle() } } label:{
+                    Button { withAnimation(.easeInOut) { list.toggle() } } label:{
                         ShelfGlyph(list ? "square.grid.2x2":"list.bullet").frame(width:44,height:44)
                     }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("切换排列方式")
                 }.padding(.horizontal,22).padding(.vertical,14)
                 ScrollView {
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:21,alignment:.top),count:list ? 1 : 3),alignment:.leading,spacing:25) {
+                LazyVGrid(columns:list ? [GridItem(.flexible())]:[GridItem(.adaptive(minimum:88,maximum:150),spacing:18,alignment:.top)],alignment:.leading,spacing:25) {
                     ForEach(sorted) { b in
                         Button { library.open(b) } label:{
                             let layout = list ? AnyLayout(HStackLayout(spacing:18)) : AnyLayout(VStackLayout(alignment:.leading,spacing:10))
@@ -460,7 +462,7 @@ struct Shelf: View {
                 if file==focus?.coverFile { previousTint=palette[file] }
             }
         }
-        .sensoryFeedback(.selection,trigger:expanded)
+        .selectionFeedback(expanded)
         .background(alignment:.top) {
             ZStack {
                 LinearGradient(colors:[tint.opacity(scheme == .dark ? 0.36:0.31),.clear],startPoint:.top,endPoint:.bottom)
@@ -468,8 +470,8 @@ struct Shelf: View {
                 RadialGradient(colors:[tint.opacity(0.23),.clear],center:.init(x:0.88,y:0.25),startRadius:0,endRadius:210)
             }.animation(reduceMotion ? nil:.easeOut(duration:0.26),value:tint).frame(maxHeight:.infinity).ignoresSafeArea().allowsHitTesting(false)
         }
-        .onChange(of:library.state.books.map(\.id)) { _,_ in rail = 0 }
-        .onChange(of:library.current?.id) { _,id in if id != nil { rail = 0;expanded=false } }
+        .readerChange(of:library.state.books.map(\.id)) { _,_ in rail = 0 }
+        .readerChange(of:library.current?.id) { _,id in if id != nil { rail = 0;expanded=false } }
         .confirmationDialog("移出《\(remove?.title ?? "")》？",isPresented:Binding(get:{remove != nil},set:{if !$0 {remove=nil}}),titleVisibility:.visible,presenting:remove) { book in
             Button("移出书架",role:.destructive) { library.remove(book) }
         }

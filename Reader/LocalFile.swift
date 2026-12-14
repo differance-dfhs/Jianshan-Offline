@@ -93,7 +93,7 @@ private extension Data {
 enum LocalFile {
     static let images:Set<String>=["jpg","jpeg","png","gif","bmp","webp"]
     static let archives:Set<String>=["epub","epubd","equb","zip","fbz","odt","ods","odp","ott","docx","docm","dotx","pptx","pptm","ppsx","xlsx","xlsm","cbz"]
-    static let textParts:Set<String>=["xml","rels","svg","opf","xhtml","html","xht","htm","txt","fb2","md","markdown"]
+    static let textParts:Set<String>=["xml","rels","svg","opf","ncx","xhtml","html","xht","htm","txt","fb2","md","markdown"]
     static func file(_ url:URL,limit:Int=20_000_000) throws -> Data {
         guard url.isFileURL else { throw Issue("请选择本地文件") }
         let access=url.startAccessingSecurityScopedResource()
@@ -142,7 +142,8 @@ enum LocalFile {
                     let bytes=try zip.read(name,limit:remaining)
                     remaining-=bytes.count
                     let body=name=="word/document.xml" || ["html","htm","xhtml","xht"].contains(suffix)
-                    if body && (bytes.count>2_000_000 || inline+bytes.count>6_000_000) {
+                    let navigation=["toc","nav","navigation","contents"].contains(((name as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased())
+                    if body && (bytes.count>2_000_000 || (!navigation && inline+bytes.count>6_000_000)) {
                         let parts=try writer.append(bytes,markup:true,label:(name as NSString).lastPathComponent)
                         sections[name]=parts.map { ["title":$0.title,"start":String($0.start!),"length":String($0.length!)] }
                     } else {

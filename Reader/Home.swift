@@ -40,7 +40,7 @@ struct FloatingDock:View {
         HStack(spacing:0) {
             ForEach(SectionTab.allCases,id:\.self) { item in
                 Button {
-                    withAnimation(reduce ? nil:.snappy(duration:0.32)) { tab=item }
+                    withAnimation(reduce ? nil:.easeInOut(duration:0.32)) { tab=item }
                 } label:{
                     HStack(spacing:7) {
                         Image(systemName:item.symbol).symbolVariant(tab==item ? .fill:.none)
@@ -60,20 +60,20 @@ struct FloatingDock:View {
             }
         }
         .padding(5).frame(maxWidth:312).crystal(Capsule(),press:true)
-        .sensoryFeedback(.selection,trigger:tab)
+        .selectionFeedback(tab)
         .simultaneousGesture(DragGesture(minimumDistance:8)
             .updating($slide){ v,state,_ in state = min(88,max(-88,v.translation.width*0.78)) }
             .onEnded { v in
                 let delta = v.predictedEndTranslation.width
                 if abs(delta)>30,let next = SectionTab(rawValue:tab.rawValue+(delta>0 ? 1:-1)) {
-                    withAnimation(reduce ? nil:.snappy) { tab=next }
+                    withAnimation(reduce ? nil:.easeInOut) { tab=next }
                 }
             })
         .padding(.horizontal,22).padding(.bottom,8)
     }
 }
 struct Home:View {
-    @Environment(Library.self) var library
+    @EnvironmentObject var library:Library
     private enum Destination:Hashable { case find }
     @State private var path:[Destination]=[]
     @State private var tab = SectionTab.shelf
@@ -83,7 +83,6 @@ struct Home:View {
     @State private var folderPick=false
     @State private var picking = false
     var body:some View {
-        @Bindable var library = library
         NavigationStack(path:$path) {
             ZStack(alignment:.bottom) {
                 Group {
@@ -134,11 +133,18 @@ struct Home:View {
     }
 }
 private struct LocalSearch:View {
-    @Environment(Library.self) var library
+    @EnvironmentObject var library:Library
+    @State private var directory=""
     @State private var query=""
     var body:some View {
-        let matches=library.state.books.filter { query.clean.isEmpty || ($0.title+" "+$0.author).localizedCaseInsensitiveContains(query.clean) }
-        List(matches) { book in
+        let matches=library.state.books.filter { (directory.isEmpty || ($0.sourceFolder ?? "未分类")==directory) && (query.clean.isEmpty || ($0.title+" "+$0.author).localizedCaseInsensitiveContains(query.clean)) }
+        List {
+            Picker("所在目录",selection:$directory) {
+                Text("所有目录").tag("")
+                ForEach(Set(library.state.books.map{$0.sourceFolder ?? "未分类"}).sorted(),id:\.self) { Text($0).tag($0) }
+            }
+            if matches.isEmpty { Label("未找到本地书籍",systemImage:"books.vertical").foregroundStyle(.secondary) }
+            ForEach(matches) { book in
             Button { library.open(book) } label:{
                 HStack(spacing:16) {
                     Cover(book:book).frame(width:52)
@@ -148,8 +154,8 @@ private struct LocalSearch:View {
                     }
                 }
             }.buttonStyle(.plain)
-        }.searchable(text:$query,prompt:"书名或作者")
-        .overlay { if matches.isEmpty { ContentUnavailableView("未找到本地书籍",systemImage:"books.vertical") } }
+            }
+        }.searchable(text:$query,prompt:"书名或作者").onDisappear {query=""}
     }
 }
 
@@ -228,7 +234,7 @@ private struct BookAction:View {
 
 struct ReadingStats:View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @State private var week = 0
     @State private var selected:Date?
     @State private var all = false
@@ -253,7 +259,7 @@ struct ReadingStats:View {
         "\(calendar.component(.month,from:date))/\(calendar.component(.day,from:date))"
     }
     private func shift(_ amount:Int) {
-        withAnimation(.snappy) { week=min(0,week+amount); selected=nil; all=false }
+        withAnimation(.easeInOut) { week=min(0,week+amount); selected=nil; all=false }
     }
     var body:some View {
         let visibleDays=Set(days)
@@ -352,7 +358,7 @@ struct ReadingStats:View {
 }
 
 struct BookDetails:View {
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @Environment(\.dismiss) private var dismiss
     let original:Book
     @State private var picking = false
@@ -391,7 +397,7 @@ struct BookDetails:View {
         }
         .interactiveDismissDisabled(working)
         .photosPicker(isPresented:$showPhotos,selection:$photo,matching:.images)
-        .onChange(of:photo) { _,item in
+        .readerChange(of:photo) { _,item in
             guard let item,!working else { return }
             working=true
             Task {
@@ -482,7 +488,7 @@ private struct ReadingHeatmap:View {
                             }
                         }
                     }
-                }.frame(height:148).defaultScrollAnchor(.trailing)
+                }.frame(height:148).latestAtEnd()
             }
             HStack(spacing:4) {
                 if let selected { Text(label(selected,totals[selected] ?? 0)).lineLimit(1).minimumScaleFactor(0.75) }
@@ -495,5 +501,22 @@ private struct ReadingHeatmap:View {
                 Text("多")
             }.font(.caption2)
         }.buttonStyle(.plain).padding(16).crystal(RoundedRectangle(cornerRadius:24))
+    }
+}
+
+extension View {
+    @ViewBuilder func selectionFeedback<T:Equatable>(_ value:T)->some View {
+        if #available(iOS 17,macOS 14,*) { self.sensoryFeedback(.selection,trigger:value) }
+        else { self }
+    }
+    @ViewBuilder func readerChange<T:Equatable>(of value:T,initial:Bool=false,_ change:@escaping (T,T)->Void)->some View {
+        if #available(iOS 17,macOS 14,*) { self.onChange(of:value,initial:initial,change) }
+        else { self.onAppear {if initial {change(value,value)}}.onChange(of:value) { [value] next in change(value,next) } }
+    }
+}
+private extension View {
+    @ViewBuilder func latestAtEnd()->some View {
+        if #available(iOS 17,macOS 14,*) {self.defaultScrollAnchor(.trailing)}
+        else {self}
     }
 }

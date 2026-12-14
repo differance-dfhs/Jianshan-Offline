@@ -44,7 +44,7 @@ private struct Medal:View {
     }
 }
 private struct PrizeCover:View {
-    @Environment(Library.self) var library
+    @EnvironmentObject var library:Library
     let prize:Prize
     let width:CGFloat
     var body:some View {
@@ -58,7 +58,7 @@ private struct PrizeCover:View {
 }
 struct Awards:View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @State private var selected=""
     @State private var edit:PrizeGroup?
     @State private var rank:Int?
@@ -93,7 +93,7 @@ struct Awards:View {
                                 }.crystal(Capsule(),press:true).id(item.id)
                             }
                         }.padding(.horizontal,22).padding(.vertical,4)
-                    }.onChange(of:selected) { _,id in withAnimation { scroll.scrollTo(id,anchor:.center) } }
+                    }.readerChange(of:selected) { _,id in withAnimation { scroll.scrollTo(id,anchor:.center) } }
                 }
                 ScrollView {
                     VStack(spacing:14) {
@@ -109,9 +109,9 @@ struct Awards:View {
                     }.padding(.horizontal,20).padding(.bottom,110)
                 }.id(group.id)
             } else {
-                ContentUnavailableView { Label("我的读书奖",systemImage:"trophy") }
-                    description:{ Text("创建一份榜单，写下你想颁给每本书的奖。") }
-                    actions:{ Button("新增奖项",action:create).buttonStyle(.bordered) }
+                VStack(spacing:14) { Label("我的读书奖",systemImage:"trophy").font(.title2.bold())
+                    Text("创建一份榜单，写下你想颁给每本书的奖。").foregroundStyle(.secondary)
+                    Button("新增奖项",action:create).buttonStyle(.bordered) }
             }
         }.buttonStyle(.plain).foregroundStyle(.primary)
         .background(LinearGradient(colors:[Color(hex:0xDAB971).opacity(0.14),.clear],startPoint:.topLeading,endPoint:.center).ignoresSafeArea())
@@ -205,7 +205,7 @@ private struct PrizeSettings:View {
 }
 
 private struct PrizeEditor:View {
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @Environment(\.dismiss) private var dismiss
     let group:PrizeGroup
     let rank:Int
@@ -289,7 +289,7 @@ private struct PrizeEditor:View {
         .confirmationDialog("清空此名次和颁奖词？",isPresented:$confirming,titleVisibility:.visible) {
             Button("清空",role:.destructive) { var value=group;value.entries[rank]=nil;save(value);dismiss() }
         }
-        .onChange(of:scope) { _,_ in keyword="" }
+        .readerChange(of:scope) { _,_ in keyword="" }
     }
     private func option(_ book:Prize,proxy:ScrollViewProxy)->some View {
         Button {

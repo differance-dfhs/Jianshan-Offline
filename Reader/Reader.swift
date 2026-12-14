@@ -1,10 +1,11 @@
 import SwiftUI
+import AVFoundation
 #if os(iOS)
 import UIKit
 #endif
 
 struct ReadingSession:View {
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     let initial:Book
     var night:Bool?=nil
     var body:some View {
@@ -14,9 +15,11 @@ struct ReadingSession:View {
 }
 
 struct Reader:View {
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let book: Book
+    @StateObject private var narrator=ChapterNarrator()
+    @AppStorage("app.appearance") private var appMode=AppAppearance.system
     @State private var chapters:[Chapter] = []
     @State private var marks:[PageMark]
     @State private var index:Int
@@ -47,7 +50,7 @@ struct Reader:View {
     @State private var panel:Panel?
     @State private var drag:CGFloat = 0
     @State private var style:Typography
-    @State private var wallpaper = PageWallpaper()
+    @StateObject private var wallpaper = PageWallpaper()
     @State private var previousPaper = Paper.white
     @State private var hint = ""
     @AppStorage("reader.pinNavigation") private var pinned=false
@@ -57,7 +60,7 @@ struct Reader:View {
     @AppStorage("reader.turnStyle") private var turnStyle=TurnStyle.smooth
     @AppStorage("readHint") private var hasRead = false
     private enum Panel:String,Identifiable {
-        case toc, settings, details
+        case toc, settings, details,listen
         var id:String { rawValue }
     }
     init(book:Book,showingMenu:Bool=false,night:Bool?=nil) {
@@ -71,7 +74,7 @@ struct Reader:View {
         let day=saved.paper == .night ? last:saved.paper
         _previousPaper=State(initialValue:day)
         // An explicit reader choice survives dismissal, relaunch and book changes.
-        if let dark = UserDefaults.standard.object(forKey:"reader.night") as? Bool ?? night {
+        if let dark = night ?? (UserDefaults.standard.object(forKey:"reader.night") as? Bool) {
             saved.paper=dark ? .night:day
         }
         _style = State(initialValue:saved)
@@ -87,7 +90,7 @@ struct Reader:View {
                 touchView.transition(.identity)
             }
             if !hasRead && !controls && ready {
-                note(turnStyle == .vertical ? "上下连续滚动，轻点中间打开菜单":"左右滑动翻页，上滑打开菜单")
+                note(turnStyle == .vertical ? "上下连续滚动，轻点中间打开菜单":"左右滑动翻页，轻点中央打开菜单")
                     .task { try? await Task.sleep(for:.seconds(3)); if !Task.isCancelled { hasRead = true } }
             }
             if !hint.isEmpty {
@@ -104,10 +107,12 @@ struct Reader:View {
         #endif
         .modifier(ReadingMeter(book:book,visible:ready && !controls && panel == nil && error == nil,event:index*100000+page))
         .preferredColorScheme(style.paper == .night ? .dark:.light)
-        .onChange(of:scenePhase) { _,phase in if phase != .active { syncScroll();library.flushPosition() } }
-        .onDisappear { library.flushPosition() }
-        .onChange(of:style) { old,value in
+        .readerChange(of:scenePhase) { _,phase in if phase != .active { syncScroll();library.flushPosition() } }
+        .onDisappear { narrator.stop();library.flushPosition() }
+        .readerChange(of:index) { _,_ in narrator.stop() }
+        .readerChange(of:style) { old,value in
             if (old.paper == .night) != (value.paper == .night) {
+                appMode=value.paper == .night ? .night:.day
                 UserDefaults.standard.set(value.paper == .night,forKey:"reader.night")
             }
             let day=value.paper == .night ? old.paper:value.paper
@@ -130,6 +135,12 @@ struct Reader:View {
             switch panel {
             case .details:
                 BookDetails(original:book)
+            case .listen:
+                NarrationPanel(player:narrator,title:title) {
+                    guard let pages,pages.ranges.indices.contains(page) else{return}
+                    let start=max(pages.start,rolling ? anchor:pages.ranges[page].location)
+                    if start<pages.content.length { narrator.start((pages.content.string as NSString).substring(from:start)) }
+                }.presentationDetents([.height(310)]).presentationDragIndicator(.visible)
             case .settings:
                 ReadingOptions(wallpaper:wallpaper,style:$style)
                     .presentationDetents([.height(528),.large]).presentationDragIndicator(.visible)
@@ -165,7 +176,7 @@ struct Reader:View {
                                     index=n;page=p;anchor=o;record()
                                 },retry:{jump($0)},failed:failed,tapped:{ x in
                                     hasRead=true
-                                    if (0.3...0.7).contains(x){toggle()}else{turn(bothNext || x>0.5 ? 1:-1)}
+                                    if (0.3...0.7).contains(x.x) && (0.32...0.68).contains(x.y){toggle()}else{turn(bothNext || x.x>=0.30 ? 1:-1)}
                                 })
                             #endif
                         } else if curling && ready {
@@ -177,8 +188,8 @@ struct Reader:View {
                                 hasRead=true;record()
                             },tap:{ x in
                                 hasRead=true
-                                if (0.3...0.7).contains(x) {toggle()}else{turn(bothNext || x>0.5 ? 1:-1)}
-                            },up:{controls=true})
+                                if (0.3...0.7).contains(x.x) && (0.32...0.68).contains(x.y) {toggle()}else{turn(bothNext || x.x>=0.30 ? 1:-1)}
+                            })
                             #endif
                         } else if let fixedImage {
                             Image(decorative:fixedImage,scale:1).resizable().scaledToFit()
@@ -224,10 +235,10 @@ struct Reader:View {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { p in
                             hasRead = true
-                            if (0.30...0.70).contains(p.x/max(1,g.size.width)) { toggle() }
-                            else { turn(bothNext || p.x > g.size.width/2 ? 1:-1) }
+                            if (0.30...0.70).contains(p.x/max(1,g.size.width)) && (0.32...0.68).contains(p.y/max(1,g.size.height)) { toggle() }
+                            else { turn(bothNext || p.x >= g.size.width*0.30 ? 1:-1) }
                         }
-                        .gesture(DragGesture(minimumDistance:16).onChanged { v in
+                        .gesture(DragGesture(minimumDistance:10).onChanged { v in
                             let d = v.translation
                             let vertical=turnStyle == .vertical
                             if (abs(d.height)>abs(d.width)) == vertical {
@@ -237,17 +248,13 @@ struct Reader:View {
                                     drag=distance*(blocked ? 0.17:1)
                                 }
                                 lift=0
-                            } else if !vertical { lift=min(1,max(0,-d.height/110)) }
+                            }
                         }.onEnded { v in
-                            let d=v.predictedEndTranslation
+                            let d=v.translation
                             hasRead=true
-                            if turnStyle == .vertical {
-                                if abs(d.height)>abs(d.width) && abs(d.height)>58 { turn(d.height<0 ? 1:-1) }
-                            } else if abs(d.height)>abs(d.width) {
-                                if d.height < -65 { withAnimation(.snappy) { controls=true } }
-                                else if d.height > 90 && v.startLocation.y < g.size.height*0.32 { exitReader() }
-                            } else if abs(d.width)>65 { turn(d.width<0 ? 1:-1) }
-                            withAnimation(reduceMotion || turnStyle == .instant ? nil:.snappy(duration:0.23)) { drag=0;lift=0 }
+                            if abs(d.width)>=12 && turnStyle != .vertical {turn(d.width<0 ? 1:-1)}
+                            else if abs(d.height)>=18 {turn(d.height<0 ? 1:-1)}
+                            withAnimation(reduceMotion || turnStyle == .instant ? nil:.easeInOut(duration:0.23)) { drag=0;lift=0 }
                         })
                         .accessibilityHidden(true)
                 }
@@ -312,7 +319,8 @@ struct Reader:View {
             }.font(.system(size:14))
             }.padding(.horizontal,18).padding(.vertical,14).crystal(RoundedRectangle(cornerRadius:26)).lens("position",in:glass)
             HStack(spacing:0) {
-                tool("目录","list.bullet") { panel = .toc }.accessibilityIdentifier("reader.toc")
+                if !fixed {tool(narrator.active ? "朗读中":"朗读","headphones") {syncScroll();controls=false;panel = .listen}}
+                tool("目录","list.bullet") { controls=false;panel = .toc }.accessibilityIdentifier("reader.toc")
                 tool("设置","slider.horizontal.3") { controls = false; panel = .settings }
                 tool(style.paper == .night ? "日间":"夜间",style.paper == .night ? "sun.max":"moon") { night() }
             }.crystal(Capsule()).lens("actions",in:glass)
@@ -351,7 +359,7 @@ struct Reader:View {
                 .frame(width:54,height:54).contentShape(Rectangle())
         }.accessibilityLabel(saved ? "移除此页书签":"添加书签")
             .accessibilityIdentifier("reader.bookmark").disabled(!ready)
-            .sensoryFeedback(.selection,trigger:saved)
+            .selectionFeedback(saved)
     }
     private func persistMarks() {
         if let i=library.state.books.firstIndex(where:{$0.id==book.id}) {
@@ -410,7 +418,7 @@ struct Reader:View {
         if fixed { jump(index+delta);return }
         guard let pages else { return }
         if pages.ranges.indices.contains(page+delta) {
-            withAnimation(reduceMotion || turnStyle == .instant || turnStyle == .curl ? nil:.timingCurve(0.2,0.76,0.26,1,duration:0.19)) { drag=0;setPage(page+delta) }
+            withAnimation(reduceMotion || turnStyle == .instant || turnStyle == .curl ? nil:.timingCurve(0.22,0.68,0.22,1,duration:0.27)) { drag=0;setPage(page+delta) }
         } else if chapters.indices.contains(index+delta) {
             jump(index+delta,last:delta<0)
         } else { hint = delta>0 ? "全书完":"已是第一页" }
@@ -693,7 +701,7 @@ private struct VolumePaging:ViewModifier {
     let turn:(Int)->Void
     @State private var token:NSKeyValueObservation?
     func body(content:Content)->some View {
-        content.onChange(of:enabled,initial:true) { _,active in
+        content.readerChange(of:enabled,initial:true) { _,active in
             if active { start() } else { stop() }
         }.onDisappear { stop() }
     }
@@ -728,8 +736,7 @@ private struct TurningPaper:UIViewControllerRepresentable {
     let leaves:[Int:PreparedLeaf]
     let position:Position
     let completed:(Position)->Void
-    let tap:(CGFloat)->Void
-    let up:()->Void
+    let tap:(CGPoint)->Void
     func adjacent(_ pos:Position,_ delta:Int)->Position? {
         if let layout=leaves[pos.chapter]?.layout,layout.ranges.indices.contains(pos.page+delta) {
             return Position(chapter:pos.chapter,page:pos.page+delta)
@@ -744,7 +751,7 @@ private struct TurningPaper:UIViewControllerRepresentable {
         init(_ pos:Position,_ content:AnyView) {
             position=pos
             super.init(rootView:content)
-            safeAreaRegions=[]
+            if #available(iOS 16.4,*) {safeAreaRegions=[]}
             view.backgroundColor = .clear
         }
         @MainActor required dynamic init?(coder:NSCoder){fatalError("Unavailable")}
@@ -780,9 +787,9 @@ private struct TurningPaper:UIViewControllerRepresentable {
         }
         @objc func tapped(_ recognizer:UITapGestureRecognizer) {
             guard !interactive,!animating,let view=recognizer.view else{return}
-            model.tap(recognizer.location(in:view).x/max(1,view.bounds.width))
+            let p=recognizer.location(in:view)
+            model.tap(CGPoint(x:p.x/max(1,view.bounds.width),y:p.y/max(1,view.bounds.height)))
         }
-        @objc func upward(){if !interactive && !animating {model.up()}}
         func show(_ item:TurningPaper,on vc:UIPageViewController) {
             if animating {pending=item;return}
             let old=(vc.viewControllers?.first as? Leaf)?.position
@@ -806,8 +813,6 @@ private struct TurningPaper:UIViewControllerRepresentable {
         vc.dataSource=context.coordinator;vc.delegate=context.coordinator
         for gesture in vc.gestureRecognizers where gesture is UITapGestureRecognizer {gesture.isEnabled=false}
         vc.view.addGestureRecognizer(UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:))))
-        let up=UISwipeGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.upward))
-        up.direction = .up;vc.view.addGestureRecognizer(up)
         vc.view.layer.speed=0.78
         context.coordinator.show(self,on:vc)
         return vc
@@ -836,7 +841,7 @@ private struct ContinuousPaper:UIViewRepresentable {
     let moved:(Int,Int,Int)->Void
     let retry:(Int)->Void
     let failed:Set<Int>
-    let tapped:(CGFloat)->Void
+    let tapped:(CGPoint)->Void
 
     func makeUIView(context:Context)->Surface {
         let surface=Surface()
@@ -876,7 +881,7 @@ private struct ContinuousPaper:UIViewRepresentable {
             if let row=rows.first(where:{$0.frame.contains(point)}),model?.failed.contains(row.chapter)==true {
                 model?.retry(row.chapter);return
             }
-            model?.tapped(point.x/max(1,bounds.width))
+            model?.tapped(CGPoint(x:point.x/max(1,bounds.width),y:(point.y-contentOffset.y)/max(1,bounds.height)))
         }
         func advance(_ d:Int,animated:Bool) {
             let target=contentOffset.y+CGFloat(d)*max(1,bounds.height-45)
@@ -1005,3 +1010,51 @@ private struct ContinuousPaper:UIViewRepresentable {
     }
 }
 #endif
+
+@MainActor private final class ChapterNarrator:NSObject,ObservableObject,AVSpeechSynthesizerDelegate {
+    private let engine=AVSpeechSynthesizer()
+    private var current:AVSpeechUtterance?
+    @Published var active=false
+    @Published var speed:Double=1
+    override init(){super.init();engine.delegate=self}
+    func start(_ text:String){
+        stop()
+        let speech=AVSpeechUtterance(string:text)
+        let sample=text.prefix(300).unicodeScalars
+        let language=sample.contains(where:{(0x3040...0x30FF).contains($0.value)}) ? "ja-JP":
+            (sample.contains(where:{(0x3400...0x9FFF).contains($0.value)}) ? "zh-CN":"en-US")
+        speech.voice=AVSpeechSynthesisVoice(language:language)
+        speech.rate=AVSpeechUtteranceDefaultSpeechRate*Float(speed)
+        current=speech;active=true;engine.speak(speech)
+    }
+    func stop(){current=nil;active=false;engine.stopSpeaking(at:.immediate)}
+    nonisolated func speechSynthesizer(_ synthesizer:AVSpeechSynthesizer,didFinish utterance:AVSpeechUtterance){
+        Task { @MainActor in if self.current===utterance {self.active=false;self.current=nil} }
+    }
+}
+private struct NarrationPanel:View {
+    @ObservedObject var player:ChapterNarrator
+    let title:String
+    let start:()->Void
+    var body:some View {
+        VStack(spacing:18) {
+            Image(systemName:player.active ? "waveform":"headphones").font(.system(size:32,weight:.light))
+            VStack(spacing:6) {
+                Text(title).font(.headline).lineLimit(1)
+                Text("从本页开始 · 读至本章末尾").font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack(spacing:8) {
+                ForEach([0.8,1.0,1.25,1.5],id:\.self) { rate in
+                    Button {player.speed=rate} label:{
+                        Text(rate.formatted()+"×").font(.subheadline.monospacedDigit())
+                            .frame(maxWidth:.infinity,minHeight:40).background(.primary.opacity(player.speed==rate ? 0.12:0),in:Capsule())
+                    }
+                }
+            }.crystal(Capsule()).disabled(player.active)
+            Button {if player.active {player.stop()}else{start()}} label:{
+                Label(player.active ? "停止朗读":"开始朗读",systemImage:player.active ? "stop.fill":"play.fill")
+                    .frame(maxWidth:.infinity,minHeight:48).crystal(Capsule(),press:true)
+            }
+        }.padding(24).buttonStyle(.plain)
+    }
+}

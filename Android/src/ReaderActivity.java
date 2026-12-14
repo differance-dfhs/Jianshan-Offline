@@ -15,6 +15,9 @@ import android.annotation.SuppressLint;
 import java.io.*;
 import java.nio.charset.*;
 import java.util.*;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import java.util.concurrent.*;
 import org.json.*;
 
@@ -55,6 +58,8 @@ public final class ReaderActivity extends Activity {
         setCutout(true);
         WebSettings w=view.getSettings();
         w.setBlockNetworkLoads(true);
+        w.setStandardFontFamily("sans-serif");
+        w.setSansSerifFontFamily("sans-serif");
         new AtomicFile(new File(getFilesDir(),"user-sources.json")).delete();
         w.setJavaScriptEnabled(true);w.setDomStorageEnabled(true);w.setAllowFileAccess(false);w.setAllowContentAccess(false);
         w.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -197,7 +202,7 @@ public final class ReaderActivity extends Activity {
         if(!live){super.onBackPressed();return;}
         view.evaluateJavascript("window.backPress?backPress():false",r->{if(!"true".equals(r))moveTaskToBack(true);});
     }
-    @Override protected void onDestroy(){live=false;disk.shutdown();if(view!=null)view.destroy();view=null;super.onDestroy();}
+    @Override protected void onDestroy(){live=false;if(speaker!=null){speaker.stop();speaker.shutdown();}disk.shutdown();if(view!=null)view.destroy();view=null;super.onDestroy();}
     File file(String name)throws IOException{
         if(!name.matches("[A-Za-z0-9_-]{1,110}\\.(txt|jpg|json|ttf|otf)"))throw new IOException("文件名无效");
         return new File(getFilesDir(),name);
@@ -307,7 +312,56 @@ public final class ReaderActivity extends Activity {
         root.post(this::applyStatusBar);
         if(view!=null)view.evaluateJavascript("if(typeof systemChanged==='function')systemChanged()",null);
     }
+    private TextToSpeech speaker;
+    private boolean speechReady;
+    private int speechGeneration;
+    private String phrase="";
+    private float speed;
+    private void playPhrase(){
+        if(!speechReady||phrase.isEmpty())return;
+        Locale language=phrase.matches("(?s).*[ぁ-ヿ].*")?Locale.JAPANESE:
+                phrase.matches("(?s).*[㐀-鿿].*")?Locale.CHINESE:Locale.ENGLISH;
+        Voice selected=null;
+        if(speaker.getVoices()!=null)for(Voice voice:speaker.getVoices()){
+            if(!voice.isNetworkConnectionRequired() && voice.getLocale().getLanguage().equals(language.getLanguage())
+                    && (selected==null||voice.getQuality()>selected.getQuality()))selected=voice;
+        }
+        if(selected!=null&&speaker.setVoice(selected)==TextToSpeech.SUCCESS){
+            speaker.setSpeechRate(speed);
+            if(speaker.speak(phrase,TextToSpeech.QUEUE_FLUSH,null,String.valueOf(speechGeneration))==TextToSpeech.SUCCESS)return;
+        }
+        event("speechEnded("+speechGeneration+",false)");
+    }
+    private void speak(String value,float rate,int generation){
+        speechGeneration=generation;phrase=value;speed=rate;
+        if(speaker!=null){speaker.stop();playPhrase();return;}
+        if(value.isEmpty())return;
+        speaker=new TextToSpeech(this,status->runOnUiThread(()->{
+            if(!live)return;
+            if(status!=TextToSpeech.SUCCESS){speaker.shutdown();speaker=null;event("speechEnded("+speechGeneration+",false)");return;}
+            speechReady=true;
+            speaker.setOnUtteranceProgressListener(new UtteranceProgressListener(){
+                public void onStart(String id){}
+                public void onDone(String id){event("speechEnded("+id+",true)");}
+                public void onError(String id){event("speechEnded("+id+",false)");}
+            });
+            playPhrase();
+        }));
+    }
     public final class Port {
+        // Keep small libraries in Web Storage. Use an atomic private snapshot beyond its quota.
+        @JavascriptInterface public String largeLibrary(){
+            try{return new String(new AtomicFile(file("library-large.json")).readFully(),StandardCharsets.UTF_8);}
+            catch(IOException missing){return "";}
+        }
+        @JavascriptInterface public boolean saveLargeLibrary(String data){
+            try{save("library-large.json",data.getBytes(StandardCharsets.UTF_8));return true;}
+            catch(IOException error){return false;}
+        }
+        @JavascriptInterface public void speech(String value,float rate,int generation){
+            runOnUiThread(()->speak(value,rate,generation));
+        }
+
         @JavascriptInterface public void controls(boolean keys,boolean hide,boolean expand){
             runOnUiThread(()->{
                 if(view==null)return;
@@ -444,12 +498,16 @@ public final class ReaderActivity extends Activity {
     }
 
     // Only URIs returned by the system provider for the chosen tree are consumed.
+    private final Map<Uri,String> folders=new HashMap<>();
     private final Deque<Uri> queuedBooks=new ArrayDeque<>();
     private final Set<String> knownBooks=new HashSet<>();
     private static final String BOOK_EXT="epub|epubd|equb|fb2|fbz|mobi|azw|azw3|prc|pdb|pdf|cbz|doc|docx|docm|dotx|odt|ott|txt|text|md|markdown|mdown|mkd|rst|org|asciidoc|adoc|tex|rtf|html|htm|xhtml|xht|shtml";
 
     JSONObject scanFolder(Uri tree)throws Exception{
-        queuedBooks.clear();
+        queuedBooks.clear();folders.clear();
+        Map<String,String> paths=new HashMap<>();
+        String root=DocumentsContract.getTreeDocumentId(tree);
+        paths.put(root,new File(root).getName().replaceFirst("^.*:",""));
         knownBooks.clear();
         Deque<String> todo=new ArrayDeque<>();
         Set<String> seen=new HashSet<>();
@@ -465,9 +523,9 @@ public final class ReaderActivity extends Activity {
                 while(c.moveToNext()){
                     String id=c.getString(0),name=c.getString(1);
                     if(id==null||name==null||name.startsWith(".")||name.equals("__MACOSX"))continue;
-                    if(DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)))todo.add(id);
+                    if(DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2))){todo.add(id);paths.put(id,paths.get(parent)+"/"+name);}
                     else if(name.toLowerCase(Locale.ROOT).matches(".*\\.("+BOOK_EXT+")"))
-                        queuedBooks.add(DocumentsContract.buildDocumentUriUsingTree(tree,id));
+                        {Uri uri=DocumentsContract.buildDocumentUriUsingTree(tree,id);queuedBooks.add(uri);folders.put(uri,paths.get(parent));}
                 }
             }catch(RuntimeException denied){errors++;}
         }
@@ -477,7 +535,7 @@ public final class ReaderActivity extends Activity {
         JSONArray hashes=options.optJSONArray("known");
         if(hashes!=null)for(int i=0;i<hashes.length();i++)knownBooks.add(hashes.getString(i));
         if(options.has("added"))knownBooks.add(options.getString("added"));
-        return hashedBook(queuedBooks.remove(),true);
+        Uri uri=queuedBooks.remove();return hashedBook(uri,true).put("folder",folders.remove(uri));
     }
     JSONObject hashedBook(Uri uri,boolean batch)throws Exception{
         java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
@@ -606,12 +664,13 @@ public final class ReaderActivity extends Activity {
                     Enumeration<? extends java.util.zip.ZipEntry> it=zip.entries();
                     while(!ext.equals("cbz")&&it.hasMoreElements()){
                         java.util.zip.ZipEntry e=it.nextElement();String n=e.getName();
-                        if(e.isDirectory()||n.startsWith("__MACOSX/")||!n.toLowerCase(Locale.ROOT).matches(".*\\.(xml|opf|x?html?|txt|fb2|md|markdown|svg|rels)"))continue;
+                        if(e.isDirectory()||n.startsWith("__MACOSX/")||!n.toLowerCase(Locale.ROOT).matches(".*\\.(xml|opf|ncx|xht|x?html?|txt|fb2|md|markdown|svg|rels)"))continue;
                         if(n.endsWith(".rels")&&!n.equals("word/_rels/document.xml.rels"))continue;
                         long size=e.getSize();
                         if(content.has(n)||large.has(n)||size<0||(remaining-=size)<0)throw new IOException("压缩包异常或解压后过大");
                         boolean section=n.equals("word/document.xml")||((ext.startsWith("epub")||ext.equals("equb")||ext.equals("zip"))&&n.toLowerCase(Locale.ROOT).matches(".*\\.(x?html?|xht)"));
-                        if(section&&(size>2000000||inline+size>6000000)){
+                        boolean navigation=n.toLowerCase(Locale.ROOT).matches("(.*/)?(toc|nav|navigation|contents)\\.x?html?");
+                        if(section&&(size>2000000||(!navigation&&inline+size>6000000))){
                             large.put(n,sections(index.append(zip.getInputStream(e),true,new File(n).getName(),(int)size)));
                         }else{
                             if((inline+=size)>TEXT_LIMIT)throw new IOException("文档结构过大，请转换为 PDF");

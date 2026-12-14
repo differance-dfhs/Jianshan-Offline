@@ -23,6 +23,7 @@ struct Book: Codable, Identifiable, Equatable {
     var edition:String?
     var dataID:String { edition ?? id }
     var marks:[PageMark]?
+    var sourceFolder:String?
     var fileHash:String?
     var coverFile:String?
     var originalCover:String?
@@ -83,24 +84,24 @@ enum Disk {
     }
 }
 
-@Observable @MainActor final class Library {
+@MainActor final class Library:ObservableObject {
     struct State: Codable {
         var awards:[PrizeGroup]?
         var books: [Book] = []
     }
-    @ObservationIgnored private var delayedRecord:Task<Void,Never>?
-    @ObservationIgnored private let writes=DispatchQueue(label:"reader.library.save",qos:.utility)
-    @ObservationIgnored private var recording=false
-    var state = State() { didSet { if !recording { persist() } } }
+    private var delayedRecord:Task<Void,Never>?
+    private let writes=DispatchQueue(label:"reader.library.save",qos:.utility)
+    private var recording=false
+    @Published var state = State() { didSet { if !recording { persist() } } }
     func flushPosition() {
         if delayedRecord != nil { persist(background:true) }
         writes.sync {}
     }
-    var message: String?
-    var current:Book?
-    var details:Book?
-    var importStatus="正在载入"
-    var busy = false
+    @Published var message: String?
+    @Published var current:Book?
+    @Published var details:Book?
+    @Published var importStatus="正在载入"
+    @Published var busy = false
     let history = ReadingHistory()
     private var writable = true
     init(preview:Bool = false) {
@@ -209,7 +210,7 @@ struct ReadingDay:Codable,Identifiable {
     var id:String { bookID + String(day.timeIntervalSince1970) }
 }
 
-@MainActor @Observable final class ReadingHistory {
+@MainActor final class ReadingHistory {
     private(set) var days:[ReadingDay]
     private let defaults:UserDefaults
     init(defaults:UserDefaults = .standard) {
@@ -236,7 +237,7 @@ struct ReadingDay:Codable,Identifiable {
 }
 
 struct ReadingMeter:ViewModifier {
-    @Environment(Library.self) private var library
+    @EnvironmentObject private var library:Library
     @Environment(\.scenePhase) private var phase
     @State private var last:Date?
     @State private var expires = Date.distantPast
@@ -257,9 +258,9 @@ struct ReadingMeter:ViewModifier {
     }
     func body(content:Content)->some View {
         content.onAppear { restart() }
-            .onChange(of:visible) { _,_ in restart() }
-            .onChange(of:phase) { _,_ in restart() }
-            .onChange(of:event) { _,_ in restart() }
+            .readerChange(of:visible) { _,_ in restart() }
+            .readerChange(of:phase) { _,_ in restart() }
+            .readerChange(of:event) { _,_ in restart() }
             .onDisappear { flush(Date());last = nil }
             .task {
                 while !Task.isCancelled {
@@ -337,7 +338,11 @@ extension Library {
                     catch {Disk.discard(book);throw error}
                     return book
                 }.value
-                guard let book=result else {duplicates+=1;continue}
+                guard var book=result else {duplicates+=1;continue}
+                book.sourceFolder=folder.lastPathComponent
+                let base=folder.resolvingSymlinksInPath().pathComponents
+                let parent=url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+                if parent.starts(with:base) {book.sourceFolder=([folder.lastPathComponent]+parent.dropFirst(base.count)).joined(separator:"/")}
                 if let digest=book.fileHash {known.insert(digest)}
                 state.books.insert(book,at:0);added+=1
             }catch { failed+=1 }
