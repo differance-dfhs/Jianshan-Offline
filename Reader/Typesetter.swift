@@ -434,34 +434,52 @@ enum TurnStyle:String,CaseIterable {
         case .curl:"仿真"
         case .vertical:"上下滚动"
     } }
-    var glyph:Path {
-        Path { p in
-            switch self {
-            case .instant:
-                p.addRoundedRect(in:CGRect(x:4.5,y:2,width:15,height:20),cornerSize:CGSize(width:2,height:2))
-                p.move(to:CGPoint(x:9,y:18));p.addLine(to:CGPoint(x:15,y:18))
-            case .smooth:
-                p.addRoundedRect(in:CGRect(x:7,y:4,width:14,height:18),cornerSize:CGSize(width:2,height:2))
-                p.move(to:CGPoint(x:3,y:17));p.addLine(to:CGPoint(x:3,y:4))
-                p.addQuadCurve(to:CGPoint(x:5,y:2),control:CGPoint(x:3,y:2))
-                p.addLine(to:CGPoint(x:16,y:2))
-            case .curl:
-                p.move(to:CGPoint(x:12,y:22));p.addLine(to:CGPoint(x:6,y:22))
-                p.addQuadCurve(to:CGPoint(x:4,y:20),control:CGPoint(x:4,y:22))
-                p.addLine(to:CGPoint(x:4,y:4))
-                p.addQuadCurve(to:CGPoint(x:6,y:2),control:CGPoint(x:4,y:2))
-                p.addLine(to:CGPoint(x:18,y:2))
-                p.addQuadCurve(to:CGPoint(x:20,y:4),control:CGPoint(x:20,y:2))
-                p.addLine(to:CGPoint(x:20,y:14))
-                p.addQuadCurve(to:CGPoint(x:12,y:22),control:CGPoint(x:18,y:19))
-                p.addQuadCurve(to:CGPoint(x:20,y:14),control:CGPoint(x:14,y:13))
-            case .vertical:
-                p.move(to:CGPoint(x:12,y:2));p.addLine(to:CGPoint(x:12,y:22))
-                for y:CGFloat in [2,22] {
-                    p.move(to:CGPoint(x:7,y:y==2 ? 7:17));p.addLine(to:CGPoint(x:12,y:y));p.addLine(to:CGPoint(x:17,y:y==2 ? 7:17))
+}
+
+// A tiny typeset page explains each gesture without relying on platform-specific symbols.
+private struct TurnSample:View {
+    let mode:TurnStyle
+    var body:some View {
+        Canvas { context,_ in
+            let ink=GraphicsContext.Shading.color(.primary)
+            func stroke(_ points:[CGPoint],_ alpha:Double=1){
+                var line=Path();line.addLines(points)
+                context.stroke(line,with:.color(.primary.opacity(alpha)),style:StrokeStyle(lineWidth:1.25,lineCap:.round,lineJoin:.round))
+            }
+            func leaf(_ x:CGFloat,_ y:CGFloat,_ alpha:Double=1) {
+                let shape=Path(roundedRect:CGRect(x:x,y:y,width:23,height:31),cornerRadius:4)
+                context.fill(shape,with:.color(.primary.opacity(0.035)))
+                context.stroke(shape,with:.color(.primary.opacity(alpha)),lineWidth:1.15)
+                for j in 0..<3 {
+                    let h=y+8+CGFloat(j)*5
+                    stroke([CGPoint(x:x+5,y:h),CGPoint(x:x+(j==2 ? 13:18),y:h)],alpha*0.52)
                 }
             }
-        }
+            switch mode {
+            case .instant: leaf(9,4)
+            case .smooth:
+                leaf(14,4,0.45)
+                stroke([.init(x:24,y:25),.init(x:3,y:25),.init(x:8,y:20)])
+                stroke([.init(x:3,y:25),.init(x:8,y:30)])
+            case .curl:
+                var outline=Path()
+                outline.move(to:.init(x:8,y:5));outline.addLine(to:.init(x:33,y:5))
+                outline.addLine(to:.init(x:33,y:21))
+                outline.addQuadCurve(to:.init(x:19,y:35),control:.init(x:30,y:32))
+                outline.addLine(to:.init(x:8,y:35));outline.closeSubpath()
+                context.stroke(outline,with:ink,style:StrokeStyle(lineWidth:1.2,lineJoin:.round))
+                var fold=Path()
+                fold.move(to:.init(x:19,y:35))
+                fold.addQuadCurve(to:.init(x:33,y:21),control:.init(x:18,y:20))
+                context.stroke(fold,with:ink,lineWidth:1.25)
+                for j in [12,17,22] {stroke([.init(x:13,y:CGFloat(j)),.init(x:j==22 ? 18:27,y:CGFloat(j))],0.5)}
+            case .vertical:
+                leaf(3,4,0.6)
+                stroke([.init(x:30,y:11),.init(x:34,y:7),.init(x:38,y:11)])
+                stroke([.init(x:34,y:7),.init(x:34,y:33)])
+                stroke([.init(x:30,y:29),.init(x:34,y:33),.init(x:38,y:29)])
+            }
+        }.frame(width:40,height:40).accessibilityHidden(true)
     }
 }
 struct OptionGlass:ViewModifier {
@@ -533,21 +551,28 @@ struct ReadingOptions:View {
     }
     private var turning:some View {
         Group {
-            HStack(spacing:8) {
+            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
                 ForEach(TurnStyle.allCases,id:\.self) { item in
-                    Button { if item == .vertical { style.upright=false };turnStyle=item } label:{
-                        VStack(spacing:9) {
-                            Image(systemName:["rectangle","rectangle.portrait.on.rectangle.portrait","book","arrow.up.arrow.down"][TurnStyle.allCases.firstIndex(of:item) ?? 0]).font(.system(size:23,weight:.light))
-                                .frame(width:24,height:24).accessibilityHidden(true)
-                            Text(item.title).font(.system(size:14,weight:turnStyle==item ? .medium:.regular))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                            Capsule().fill(turnStyle==item ? accent:Color.clear).frame(width:14,height:2)
-                        }.frame(maxWidth:.infinity,minHeight:79).contentShape(Rectangle())
-                            .foregroundStyle(turnStyle==item ? accent:Color.primary.opacity(0.68))
-                    }.buttonStyle(.plain).accessibilityAddTraits(turnStyle==item ? .isSelected:[])
+                    let chosen=turnStyle==item
+                    Button {
+                        if item == .vertical {style.upright=false}
+                        withAnimation(.easeInOut(duration:0.2)){turnStyle=item}
+                    } label:{
+                        HStack(spacing:7) {
+                            TurnSample(mode:item)
+                            Text(item.title).font(.system(size:14,weight:.medium)).lineLimit(1).minimumScaleFactor(0.78)
+                            Spacer(minLength:0)
+                            Image(systemName:"checkmark.circle.fill").font(.system(size:15)).opacity(chosen ? 1:0)
+                        }.padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:70)
+                            .foregroundStyle(Color.primary.opacity(chosen ? 1:0.68))
+                            .background(Color.primary.opacity(chosen ? 0.075:0.015),in:RoundedRectangle(cornerRadius:21))
+                            .crystal(RoundedRectangle(cornerRadius:21),press:true)
+                            .overlay {RoundedRectangle(cornerRadius:21).strokeBorder(Color.primary.opacity(chosen ? 0.38:0.06),lineWidth:1)}
+                            .contentShape(RoundedRectangle(cornerRadius:21))
+                    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected:[])
                 }
-            }
-            Text(turnStyle == .vertical ? "上下连续滚动，松手后自然减速。轻点中间打开菜单。" : "左滑下一页，右滑上一页。轻点中间打开菜单。")
+            }.glassGroup(distance:6)
+            Text(turnStyle == .vertical ? "上下连续滚动，拉到顶部后再下拉添加书签。" : "左右滑动翻页，下拉添加书签，轻点中央打开菜单。")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack { Text("轻点左右两侧均翻到下一页");Spacer();Toggle("轻点左右两侧均翻到下一页",isOn:$bothNext).labelsHidden() }.frame(minHeight:48)
             Divider()

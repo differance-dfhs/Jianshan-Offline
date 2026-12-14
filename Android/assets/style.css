@@ -350,3 +350,17 @@ main.collapsed{padding-bottom:calc(89px + var(--gestureBottom,0px))}
 .turns .turnChoice.chosen{background:rgba(128,128,128,.10);box-shadow:inset 0 0 0 1px #8883}
 @media(min-width:700px){.grid{grid-template-columns:repeat(auto-fill,minmax(135px,1fr))}#paper,#folio{left:max(var(--edge),calc(50% - 380px));right:max(var(--edge),calc(50% - 380px))}.controls{max-width:660px;margin:auto}}
 @media(max-height:480px){#paper{top:4px;bottom:25px}#folio{height:22px}.typeset h2{padding-top:10px;margin-bottom:12px}}
+#reader.verticalBook #running{top:12px;bottom:36px;left:auto;right:max(var(--edge),calc(50% - 380px));height:auto;width:18px;pointer-events:none}
+.verticalBook .chapterHead{writing-mode:vertical-rl;height:100%;text-align:center;letter-spacing:.08em}
+#reader.verticalBook.pinned #running{width:44px;pointer-events:auto;right:max(10px,calc(50% - 380px))}
+#reader.verticalBook.pinned #running .navbar{height:100%;flex-direction:column}
+#reader.verticalBook.pinned #running .bookTitle{writing-mode:vertical-rl;width:42px;max-width:none;max-height:65%;padding:14px 0}
+#reader.verticalBook.pinned #paper{top:12px;right:calc(max(var(--edge),calc(50% - 380px)) + 50px)}
+.readerPrefs .turns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.readerPrefs .turns .turnChoice{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:7px;padding:0 10px;height:70px;border-radius:21px;background:linear-gradient(135deg,#ffffff14,#8881);box-shadow:inset 0 0 0 1px #8882,0 4px 12px #00000008}
+.readerPrefs .turns .turnChoice.chosen{background:#8882;box-shadow:inset 0 0 0 1px #8889}
+.readerPrefs .turns .turnChoice:after{display:none}
+.readerPrefs .turns .turnChoice svg:first-child{width:40px;height:40px;stroke-width:1.25;transform:none}
+.readerPrefs .turns .turnChoice svg:last-child{margin-left:auto;width:15px;height:15px;stroke-width:2.4;opacity:0}
+.readerPrefs .turns .turnChoice.chosen svg:last-child{opacity:1}
+@media(max-width:354px){.readerPrefs .turns .turnChoice{padding:0 6px;font-size:12px;gap:4px}.readerPrefs .turns .turnChoice svg:first-child{width:32px}}

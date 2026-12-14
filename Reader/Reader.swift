@@ -96,14 +96,14 @@ struct Reader:View {
             if !hint.isEmpty {
                 note(hint).id(hint).task { try? await Task.sleep(for:.seconds(1.3)); if !Task.isCancelled { hint = "" } }
             }
-            if pinned && !controls && ready && lift==0 {
+            if pinned && !verticalBook && !controls && ready && lift==0 {
                 VStack { navigation;Spacer() }.zIndex(1)
             }
             menuLayer.zIndex(2)
         }.foregroundStyle(style.paper.ink).buttonStyle(.plain).tint(.accentInk)
         #if os(iOS)
         .statusBarHidden(hideStatus)
-        .modifier(VolumePaging(enabled:volume && scenePhase == .active && !controls && panel==nil && ready && error==nil,turn:turn))
+        .modifier(VolumePaging(enabled:volume && !narrator.busy && scenePhase == .active && !controls && panel==nil && ready && error==nil,turn:turn))
         #endif
         .modifier(ReadingMeter(book:book,visible:ready && !controls && panel == nil && error == nil,event:index*100000+page))
         .preferredColorScheme(style.paper == .night ? .dark:.light)
@@ -136,11 +136,9 @@ struct Reader:View {
             case .details:
                 BookDetails(original:book)
             case .listen:
-                NarrationPanel(player:narrator,title:title) {
-                    guard let pages,pages.ranges.indices.contains(page) else{return}
-                    let start=max(pages.start,rolling ? anchor:pages.ranges[page].location)
-                    if start<pages.content.length { narrator.start((pages.content.string as NSString).substring(from:start)) }
-                }.presentationDetents([.height(310)]).presentationDragIndicator(.visible)
+                NarrationPanel(player:narrator,title:title,start:readAloud)
+                    .onAppear { if !narrator.busy {readAloud()} }
+                    .presentationDetents([.height(310)]).presentationDragIndicator(.visible)
             case .settings:
                 ReadingOptions(wallpaper:wallpaper,style:$style)
                     .presentationDetents([.height(528),.large]).presentationDragIndicator(.visible)
@@ -156,9 +154,22 @@ struct Reader:View {
             }
         }
     }
+    private var verticalBook:Bool {style.upright==true && !fixed}
+    private var verticalTitle:some View {
+        GeometryReader { area in
+            let limit=max(4,Int(area.size.height/17))
+            let line="︽"+book.title+"︾  ·  "+title
+            let label=line.count>limit ? String(line.prefix(limit-1))+"…":line
+            Text(label.map(String.init).joined(separator:"\n"))
+                .font(.system(size:12,design:.serif)).lineSpacing(1).multilineTextAlignment(.center)
+                .foregroundStyle(style.paper.ink.opacity(pinned ? 0.82:0.52))
+                .frame(width:area.size.width,height:area.size.height)
+                .accessibilityLabel(book.title+"，"+title)
+        }
+    }
     private var paperView:some View {
             VStack(spacing:0) {
-                Color.clear.frame(height:pinned ? 68:10)
+                Color.clear.frame(height:pinned && !verticalBook ? 68:10)
                 GeometryReader { proxy in
                     let key = PageLayout(size:proxy.size,style:style,index:index,version:retry,scroll:rolling)
                     ZStack {
@@ -170,7 +181,7 @@ struct Reader:View {
                             }
                         } else if rolling && ready && layoutKey?.scroll==true {
                             #if os(iOS)
-                            ContinuousPaper(leaves:leaves,chapter:index,anchor:anchor,request:request,handle:scrollHandle,
+                            ContinuousPaper(leaves:leaves,chapter:index,anchor:anchor,request:request,handle:scrollHandle,pull:pullBookmark,
                                 moved:{ n,p,o in
                                     guard leaves[n] != nil else{return}
                                     index=n;page=p;anchor=o;record()
@@ -181,7 +192,7 @@ struct Reader:View {
                             #endif
                         } else if curling && ready {
                             #if os(iOS)
-                            TurningPaper(leaves:leaves,position:.init(chapter:index,page:page),completed:{ destination in
+                            TurningPaper(leaves:leaves,pull:pullBookmark,position:.init(chapter:index,page:page),completed:{ destination in
                                 guard leaves[destination.chapter] != nil else{return}
                                 index=destination.chapter;page=destination.page
                                 anchor=pages?.ranges[page].location ?? 0
@@ -207,8 +218,21 @@ struct Reader:View {
                     Spacer()
                     if fixed { Text("\(index+1) / \(chapters.count) 页") } else if let pages { Text("\(page+1) / \(pages.ranges.count) 页") }
                 }.font(.system(size:11).monospacedDigit()).foregroundStyle(style.paper.ink.opacity(0.48)).frame(height:37)
+            }.padding(.trailing,verticalBook && pinned ? 48:0)
+            .overlay(alignment:.trailing) {
+                if verticalBook && !controls && ready {
+                    if pinned {
+                        VStack(spacing:8) {
+                            Button(action:exitReader) { Image(systemName:"chevron.left").frame(width:44,height:44).crystal(Circle(),press:true) }.accessibilityLabel("退出阅读")
+                            Button { record();panel = .details } label:{verticalTitle.frame(width:44).contentShape(Rectangle())}
+                            bookmarkButton
+                        }.frame(width:44).padding(.vertical,10)
+                    } else if page==0 {
+                        verticalTitle.frame(width:20).padding(.bottom,37).allowsHitTesting(false)
+                    }
+                }
             }.overlay(alignment:.top) {
-                if !rolling && !fixed && !pinned && !controls && page==0 && ready {
+                if !verticalBook && !rolling && !fixed && !pinned && !controls && page==0 && ready {
                     HStack {
                         Text("《"+book.title+"》").lineLimit(1)
                         Text("·")
@@ -252,7 +276,9 @@ struct Reader:View {
                         }.onEnded { v in
                             let d=v.translation
                             hasRead=true
-                            if abs(d.width)>=12 && turnStyle != .vertical {turn(d.width<0 ? 1:-1)}
+                            if d.height>0 && d.height>abs(d.width)*1.65 {
+                                if d.height>=52 {pullBookmark()}
+                            } else if abs(d.width)>=12 && turnStyle != .vertical {turn(d.width<0 ? 1:-1)}
                             else if abs(d.height)>=18 {turn(d.height<0 ? 1:-1)}
                             withAnimation(reduceMotion || turnStyle == .instant ? nil:.easeInOut(duration:0.23)) { drag=0;lift=0 }
                         })
@@ -369,6 +395,22 @@ struct Reader:View {
     private func removeMark(_ mark:PageMark) {
         withAnimation(.easeOut(duration:0.18)) { marks.removeAll{$0.id==mark.id} }
         persistMarks()
+    }
+    private func readAloud(){
+        guard let pages,pages.ranges.indices.contains(page) else{narrator.status="正文尚未加载";return}
+        let start=max(pages.start,rolling ? anchor:pages.ranges[page].location)
+        guard start<pages.content.length else {narrator.status="本章已读完";return}
+        narrator.start((pages.content.string as NSString).substring(from:start))
+    }
+    private func pullBookmark() {
+        guard ready,!controls,panel==nil else{return}
+        syncScroll()
+        guard pageMark==nil else {hint="本页已有书签";return}
+        toggleMark()
+        hint="已添加书签"
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style:.light).impactOccurred()
+        #endif
     }
     private func toggleMark() {
         syncScroll()
@@ -734,6 +776,7 @@ private struct TurningPaper:UIViewControllerRepresentable {
         let chapter:Int,page:Int
     }
     let leaves:[Int:PreparedLeaf]
+    let pull:()->Void
     let position:Position
     let completed:(Position)->Void
     let tap:(CGPoint)->Void
@@ -756,7 +799,7 @@ private struct TurningPaper:UIViewControllerRepresentable {
         }
         @MainActor required dynamic init?(coder:NSCoder){fatalError("Unavailable")}
     }
-    @MainActor final class Coordinator:NSObject,UIPageViewControllerDataSource,UIPageViewControllerDelegate {
+    @MainActor final class Coordinator:NSObject,UIPageViewControllerDataSource,UIPageViewControllerDelegate,UIGestureRecognizerDelegate {
         var model:TurningPaper
         var animating=false
         var interactive=false
@@ -790,6 +833,15 @@ private struct TurningPaper:UIViewControllerRepresentable {
             let p=recognizer.location(in:view)
             model.tap(CGPoint(x:p.x/max(1,view.bounds.width),y:p.y/max(1,view.bounds.height)))
         }
+        @objc func down(_ pan:UIPanGestureRecognizer){
+            let d=pan.translation(in:pan.view)
+            if pan.state == .ended && d.y>=52 && d.y>abs(d.x)*1.65 {model.pull()}
+        }
+        func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
+            guard let pan=gestureRecognizer as? UIPanGestureRecognizer else{return true}
+            let v=pan.velocity(in:pan.view)
+            return v.y>abs(v.x)*1.65
+        }
         func show(_ item:TurningPaper,on vc:UIPageViewController) {
             if animating {pending=item;return}
             let old=(vc.viewControllers?.first as? Leaf)?.position
@@ -813,6 +865,10 @@ private struct TurningPaper:UIViewControllerRepresentable {
         vc.dataSource=context.coordinator;vc.delegate=context.coordinator
         for gesture in vc.gestureRecognizers where gesture is UITapGestureRecognizer {gesture.isEnabled=false}
         vc.view.addGestureRecognizer(UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:))))
+        let pull=UIPanGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.down(_:)))
+        pull.delegate=context.coordinator
+        for gesture in vc.gestureRecognizers where gesture is UIPanGestureRecognizer {gesture.require(toFail:pull)}
+        vc.view.addGestureRecognizer(pull)
         vc.view.layer.speed=0.78
         context.coordinator.show(self,on:vc)
         return vc
@@ -838,6 +894,7 @@ private struct ContinuousPaper:UIViewRepresentable {
     let anchor:Int
     let request:Int
     let handle:ScrollHandle
+    let pull:()->Void
     let moved:(Int,Int,Int)->Void
     let retry:(Int)->Void
     let failed:Set<Int>
@@ -1006,7 +1063,7 @@ private struct ContinuousPaper:UIViewRepresentable {
         func scrollViewDidScroll(_ scrollView:UIScrollView){commit(false)}
         func scrollViewDidEndDecelerating(_ scrollView:UIScrollView){commit()}
         func scrollViewDidEndScrollingAnimation(_ scrollView:UIScrollView){commit()}
-        func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool){if !decelerate {commit()}}
+        func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool){if contentOffset.y < -42 {model?.pull()};if !decelerate {commit()}}
     }
 }
 #endif
@@ -1015,21 +1072,64 @@ private struct ContinuousPaper:UIViewRepresentable {
     private let engine=AVSpeechSynthesizer()
     private var current:AVSpeechUtterance?
     @Published var active=false
+    @Published var busy=false
+    @Published var status="从本页开始 · 读至本章末尾"
     @Published var speed:Double=1
     override init(){super.init();engine.delegate=self}
     func start(_ text:String){
         stop()
+        guard !text.clean.isEmpty else{status="本页没有可朗读的文字";return}
+        #if os(iOS)
+        busy=true
+        let audio=AVAudioSession.sharedInstance()
+        do {
+            try audio.setCategory(.playback,mode:.spokenAudio)
+            try audio.setActive(true)
+            engine.usesApplicationAudioSession=true
+        } catch {stop();status="音频启动失败，请稍后重试";return}
+        #endif
         let speech=AVSpeechUtterance(string:text)
         let sample=text.prefix(300).unicodeScalars
         let language=sample.contains(where:{(0x3040...0x30FF).contains($0.value)}) ? "ja-JP":
             (sample.contains(where:{(0x3400...0x9FFF).contains($0.value)}) ? "zh-CN":"en-US")
-        speech.voice=AVSpeechSynthesisVoice(language:language)
+        guard let voice=AVSpeechSynthesisVoice(language:language) else {
+            stop();status="请在系统设置中下载对应语言的朗读声音";return
+        }
+        speech.voice=voice
+        speech.volume=1
         speech.rate=AVSpeechUtteranceDefaultSpeechRate*Float(speed)
-        current=speech;active=true;engine.speak(speech)
+        current=speech;busy=true;status="正在准备声音…";engine.speak(speech)
+        Task { [weak self] in
+            try? await Task.sleep(for:.seconds(7))
+            guard let self,self.current===speech,!self.active else{return}
+            self.stop();self.status="语音未启动，请检查系统语音后重试"
+        }
     }
-    func stop(){current=nil;active=false;engine.stopSpeaking(at:.immediate)}
+    func stop(){
+        guard busy || current != nil else{return}
+        current=nil;active=false;busy=false;status="从本页开始 · 读至本章末尾"
+        engine.stopSpeaking(at:.immediate)
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+        #endif
+    }
+    nonisolated func speechSynthesizer(_ synthesizer:AVSpeechSynthesizer,didStart utterance:AVSpeechUtterance){
+        Task { @MainActor in
+            guard self.current===utterance else{return}
+            self.active=true
+            #if os(iOS)
+            let audio=AVAudioSession.sharedInstance()
+            self.status=audio.outputVolume==0 ? "媒体音量为零，请按音量加键":"正在朗读 · "+(audio.currentRoute.outputs.first?.portName ?? "本机")
+            #else
+            self.status="正在朗读"
+            #endif
+        }
+    }
+    nonisolated func speechSynthesizer(_ synthesizer:AVSpeechSynthesizer,didCancel utterance:AVSpeechUtterance){
+        Task { @MainActor in if self.current===utterance {self.stop();self.status="朗读中断，请重试"} }
+    }
     nonisolated func speechSynthesizer(_ synthesizer:AVSpeechSynthesizer,didFinish utterance:AVSpeechUtterance){
-        Task { @MainActor in if self.current===utterance {self.active=false;self.current=nil} }
+        Task { @MainActor in if self.current===utterance {self.stop();self.status="本章朗读完毕"} }
     }
 }
 private struct NarrationPanel:View {
@@ -1041,18 +1141,18 @@ private struct NarrationPanel:View {
             Image(systemName:player.active ? "waveform":"headphones").font(.system(size:32,weight:.light))
             VStack(spacing:6) {
                 Text(title).font(.headline).lineLimit(1)
-                Text("从本页开始 · 读至本章末尾").font(.footnote).foregroundStyle(.secondary)
+                Text(player.status).font(.footnote).foregroundStyle(.secondary)
             }
             HStack(spacing:8) {
                 ForEach([0.8,1.0,1.25,1.5],id:\.self) { rate in
-                    Button {player.speed=rate} label:{
+                    Button {player.speed=rate;if player.busy {start()}} label:{
                         Text(rate.formatted()+"×").font(.subheadline.monospacedDigit())
                             .frame(maxWidth:.infinity,minHeight:40).background(.primary.opacity(player.speed==rate ? 0.12:0),in:Capsule())
                     }
                 }
-            }.crystal(Capsule()).disabled(player.active)
-            Button {if player.active {player.stop()}else{start()}} label:{
-                Label(player.active ? "停止朗读":"开始朗读",systemImage:player.active ? "stop.fill":"play.fill")
+            }.crystal(Capsule())
+            Button {if player.busy {player.stop()}else{start()}} label:{
+                Label(player.busy ? "停止朗读":"开始朗读",systemImage:player.busy ? "stop.fill":"play.fill")
                     .frame(maxWidth:.infinity,minHeight:48).crystal(Capsule(),press:true)
             }
         }.padding(24).buttonStyle(.plain)

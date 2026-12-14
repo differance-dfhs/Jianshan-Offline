@@ -103,6 +103,9 @@ console.log('Testing packaged assets in',out);
  const vertical=await p.evaluate(async()=>{
   const anchor=current.offset;
   pref.upright=true;pref.gray=0;appearance();await flow(anchor);
+  showPage(0,false);
+  const head=running.getBoundingClientRect();
+  if(head.left<innerWidth*.8||head.height<innerHeight*.6)throw Error('Expected a vertical running title at right edge');
   const result=[count,pageAt(bookText.length-1),getComputedStyle(pages).writingMode,simplified('讀書見山'),getComputedStyle(reader).color];
   showPage(1,false);result.push(firstOffset(1),textRange(current.offset).getBoundingClientRect().top);
   pref.gray=38;pref.upright=false;appearance();await flow(anchor);return result
@@ -114,15 +117,21 @@ console.log('Testing packaged assets in',out);
    assert(await p.evaluate(()=>ready&&paper.clientWidth<=760&&pageAt(current.offset)===page))
  }
  await p.evaluate(()=>{window.spoken=[];ReaderHost.speech=(value,rate,id)=>spoken.push([value,rate,id])});
- await p.touchscreen.tap(182,338);await tap('listen');await tap('speed:1.25');await tap('speak');
- assert(await p.evaluate(()=>spoken[0][0].length>0&&spoken[0][1]===1.25));
- await p.evaluate(()=>speechEnded(spoken[0][2],true));await tap('speak');await tap('dismiss');
- assert(await p.evaluate(()=>!speaking&&spoken.length===3&&spoken[2][0]===''));
+ await p.touchscreen.tap(182,338);await tap('listen');await tap('speed:1.25');
+ assert(await p.evaluate(()=>spoken[0][0].length>0&&spoken.at(-1)[1]===1.25));
+ await p.evaluate(()=>speechEnded(spoken.at(-1)[2],true));await tap('speak');await tap('dismiss');
+ assert(await p.evaluate(()=>!speaking&&spoken.length===5&&spoken.at(-1)[0]===''));
  await p.touchscreen.tap(190,145);await wait(390);
  assert(await p.evaluate(()=>menu.hidden&&page===2));
  await gesture('touchStart',90);await gesture('touchMove',110);await gesture('touchEnd');await wait(380);
  assert(await p.evaluate(()=>menu.hidden&&page===1));
- await p.touchscreen.tap(182,338);await tap("bookmark");await snap('menu');await tap("toc");await snap('toc');await tap("toc:1");await snap("marks");await tap('dismiss');
+ for(let repeat=0;repeat<2;repeat++){
+  for(const [type,y] of [['touchStart',235],['touchMove',350],['touchEnd',350]]){
+   await phone.send("Input.dispatchTouchEvent",{type,touchPoints:type==='touchEnd'?[]:[{x:184,y}]});await wait(50)
+  }
+ }
+ assert(await p.evaluate(()=>menu.hidden&&marks().length===1&&page===1));
+ await wait(375);await p.touchscreen.tap(182,338);await snap('menu');await tap("toc");await snap('toc');await tap("toc:1");await snap("marks");await tap('dismiss');
  assert(await p.evaluate(()=>menu.hidden));await p.touchscreen.tap(182,338); await tap("night");assert.equal(await p.evaluate(()=>pref.theme),4);await tap("night");
  await tap("settings");await snap("type");
  await tap("nudge:weight:1");assert.equal(await p.evaluate(()=>pref.weight),1);

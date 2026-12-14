@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.jianshan.reader.open" android:versionCode="20" android:versionName="1.6.4">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.jianshan.reader.open" android:versionCode="21" android:versionName="1.6.5">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
  <application android:label="见山" android:allowBackup="false" android:usesCleartextTraffic="false" android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher" android:theme="@style/Reader" android:hardwareAccelerated="true" android:enableOnBackInvokedCallback="false">
