@@ -35,6 +35,11 @@ buf.writeUInt16BE(2,100);buf.writeUInt32BE(body.length,104);buf.writeUInt16BE(1,
 buf.write('MOBI',116);buf.writeUInt32BE(228,120);buf.writeUInt32BE(65001,128);
 const file=Buffer.concat([buf,Buffer.from([...body].flatMap(c=>c>127?[1,c]:[c]))]);
 for(const ext of ['mobi','azw','azw3','prc','pdb'])check(ext,'',{},file.toString('base64'));
+const two=Buffer.from('<html><body><h1>一</h1><p>测试一</p><mbp:pagebreak/><h1>二</h1><p>测试二</p></body></html>');
+const header=Buffer.from(buf);
+header.writeUInt16BE(1,100);header.writeUInt32BE(two.length,104);
+const result=parseBook({name:'chapters.mobi',binary:Buffer.concat([header,two]).toString('base64')});
+assert.deepEqual(Array.from(result.chapters,c=>[c.title,c.text]),[['一','测试一'],['二','测试二']]);
 file.writeUInt16BE(1,112);assert.throws(()=>parseBook({name:'locked.mobi',binary:file.toString('base64')}));
 for(const name of ['broken.epub','bad.txt','rules.json','old.doc'])assert.throws(()=>parseBook({name}));
 console.log('PASS',checked.size,'extensions, chapter order, metadata and invalid input');
@@ -48,7 +53,8 @@ for(const ext of ['epub','epubd','equb','zip']){
  };
  const parse=()=>parseBook({name:'test.'+ext,files,images:pictures});
  assert.equal(parse().covers[0],pictures[1]);
- assert.equal(parse().chapters[0].text,'山间小径');
+ assert.equal(parse().inlineImages,true);
+ assert.equal(parse().chapters[0].text,'\uE0002\uE001\n山间小径');
  files['OPS/content.opf']=files['OPS/content.opf'].replace('properties="cover-image"','').replace('<package>','<package><meta name="cover" content="c"/>');
  assert.equal(parse().covers[0],pictures[1]);
  files['OPS/content.opf']=files['OPS/content.opf'].replace('name="cover"','name="other"');

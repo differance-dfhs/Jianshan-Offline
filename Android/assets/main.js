@@ -63,7 +63,7 @@ function appTheme(){
 function systemChanged(){if(!pref.mode||pref.mode==='system')appTheme()}
 schemeQuery.addEventListener?.('change',systemChanged);
 const modes={system:'跟随系统',day:'日间',night:'夜间'};
-actions.more=()=>popup('more','书架设置',row('skin','外观','moon','<small>'+modes[pref.mode||'system']+'</small>'+ic('next'))+row('layout',db.list?'切换为网格':'切换为列表',db.list?'grid':'list'));
+actions.more=()=>popup('more','书架设置',row('archived','已移出 · 恢复书籍','folder')+row('skin','外观','moon','<small>'+modes[pref.mode||'system']+'</small>'+ic('next'))+row('layout',db.list?'切换为网格':'切换为列表',db.list?'grid':'list'));
 actions.skin=()=>popup('skin','外观',Object.entries(modes).map(([key,title])=>row('mode:'+key,title,key==='night'?'moon':key==='day'?'sun':'clock',(pref.mode||'system')===key?ic('check'):'<span></span>')).join(''));
 actions.mode=mode=>{pref.mode=mode;delete pref.readerNight;appTheme();persist();closeSheet()};
 const progress=b=>b.progress?'已读 '+Math.floor(b.progress*100)+'%':'未读';
@@ -71,7 +71,7 @@ let shelfPage=0;
 actions.shelfPage=d=>{shelfPage+=Number(d);shelf();scrollTo(0,0)};
 function shelf(){
  app.classList.remove('collapsed');app.ontouchstart=app.ontouchmove=app.ontouchend=app.ontouchcancel=null;
- const a=db.books;hero=clamp(hero,0,Math.max(0,a.length-1));
+ const a=railBooks();hero=clamp(hero,0,Math.max(0,a.length-1));
  app.innerHTML=topbar('书架',ico('nav:1','search','搜索书架')+'<div class="island glass">'+ico('add','plus','添加书籍')+ico('more','more','书架设置')+'</div>')+(a.length?'':emptyShelf());
  if(!a.length)return;
  shelfPage=clamp(shelfPage,0,Math.ceil(a.length/60)-1);
@@ -79,6 +79,14 @@ function shelf(){
  const control=btn('fold',ic('shelf')+'全部藏书 <small>'+a.length+'</small>'+ic('next'),'foldButton');
  app.innerHTML+=(folded?'<div id="recent"></div><div class="bottomFold">'+control+'</div>':'<div class="foldTop">'+control+'</div>'+
  (db.list?visible.map(b=>bookRow(b,'read:'+b.id,progress(b),ico('info:'+b.id,'more','管理书籍'))).join(''):'<div class="grid">'+visible.map(b=>btn('read:'+b.id,cover(b)+awardBadge(b)+'<b class="cut">'+esc(b.title)+'</b><small class="cut">'+esc(b.progress?progress(b):b.author)+'</small>','tile',b.title)).join('')+'</div>'));
+ if(!folded){
+  const bar=document.createElement('div');bar.className='flex space shelfOps';
+  bar.innerHTML=selectingBooks?btn('selectEnd','取消','pill glass')+'已选 '+picked.size+' 本'+btn('hidePicked','移出','pill glass')+btn('deletePicked','删除','pill glass'):'<small>长按可换封面、移出或删除</small>'+btn('selectBook','选择','pill glass');
+  app.querySelector('.foldTop').after(bar);
+  for(const el of app.querySelectorAll('[data-a^="read:"]')){
+   el.classList.toggle('chosenBook',selectingBooks&&picked.has(el.dataset.a.slice(5)))
+  }
+ }
  if(!folded&&a.length>60)app.innerHTML+='<div class="flex space">'+(shelfPage?btn('shelfPage:-1','上一组','pill glass'):'')+'<small>'+(shelfPage+1)+' / '+Math.ceil(a.length/60)+'</small>'+(visible.at(-1)!==a.at(-1)?btn('shelfPage:1','下一组','pill glass'):'')+'</div>';
  document.body.classList.add('onShelf');shelfTint();
  app.classList.toggle('collapsed',folded);
@@ -96,8 +104,8 @@ function shelf(){
   app.ontouchend=app.ontouchcancel=()=>{start=null}
  }
 }
-actions.fold=()=>{folded=!folded;shelf();scrollTo(0,0)};
-const railBooks=()=>db.books;
+actions.fold=()=>{folded=!folded;if(folded){selectingBooks=false;picked.clear()}shelf();scrollTo(0,0)};
+const railBooks=()=>db.books.filter(b=>!b.archived);
 const colors=new Map();
 function pigment(data){
  const bins=Array.from({length:24},()=>[0,0,0,0]);
@@ -161,7 +169,7 @@ function heroView(direction=0){
   }
   const key=item.photo||item.autoPhoto;
   prepareColor(item).then(color=>{
-   if(!d&&!current&&root.isConnected&&tab===0&&db.books[hero]===item&&(item.photo||item.autoPhoto)===key)
+   if(!d&&!current&&root.isConnected&&tab===0&&railBooks()[hero]===item&&(item.photo||item.autoPhoto)===key)
     shelfTint(color)
   })
  }
@@ -202,8 +210,36 @@ function wireRail(){
  }
  el.ontouchend=el.ontouchcancel=finish
 }
-app.addEventListener('pointerdown',e=>{let el=e.target.closest('.tile');if(el)press=setTimeout(()=>{suppress=Date.now()+600;info(el.dataset.a.split(':')[1])},520)});
-for(let ev of ['pointerup','pointercancel','pointermove'])app.addEventListener(ev,()=>clearTimeout(press));
+let selectingBooks=false,picked=new Set(),holdStart;
+app.addEventListener('pointerdown',e=>{
+ const el=e.target.closest('[data-a^="read:"]');if(!el||tab!==0||folded)return;
+ holdStart=[e.clientX,e.clientY];clearTimeout(press);
+ press=setTimeout(()=>{suppress=Date.now()+550;actions.bookOptions(el.dataset.a.slice(5))},475)
+});
+app.addEventListener('pointermove',e=>{if(holdStart&&Math.hypot(e.clientX-holdStart[0],e.clientY-holdStart[1])>10)clearTimeout(press)});
+for(let ev of ['pointerup','pointercancel'])app.addEventListener(ev,()=>clearTimeout(press));
+actions.bookOptions=id=>popup('manageBook',esc(bookBy(id).title),row('selectBook:'+id,'选择','check')+row('coverOptions:'+id,'换封面','image')+row('remove:'+id,'移出书架','folder')+row('deletePicked:'+id,'删除应用内副本','bin'));
+actions.selectBook=id=>{picked=new Set(id?[id]:[]);selectingBooks=true;closeSheet();shelf()};
+actions.selectEnd=()=>{selectingBooks=false;picked.clear();closeSheet();navigate(0)};
+function togglePicked(id){if(picked.has(id))picked.delete(id);else picked.add(id);shelf()}
+actions.archived=()=>popup('archive','已移出','<p class="sub">保留进度和书签，可随时恢复。</p>'+db.books.filter(b=>b.archived).map(b=>row('restoreBook:'+b.id,b.title,'book','恢复')).join(''));
+actions.restoreBook=id=>{delete bookBy(id).archived;persist();actions.selectEnd()};
+actions.hidePicked=()=>{if(!picked.size)return;for(const id of picked)bookBy(id).archived=true;persist();actions.selectEnd();toast('已移出，可在书架设置恢复')};
+actions.deletePicked=id=>{
+ if(id)picked=new Set([id]);if(!picked.size)return;
+ popup('deleteCopy','删除 '+picked.size+' 本应用内副本？','<p>同时清除进度和书签，无法撤销。保留外部原文件与阅读统计。</p>'+btn('dismiss','取消','secondary')+btn('confirmDelete','确认删除','primary'))
+};
+actions.confirmDelete=async()=>{
+ if(dialog!=='deleteCopy')return;
+ const before=db.books,marksBefore=db.marks;
+ const removed=db.books.filter(b=>picked.has(b.id)&&!b.archived);db.marks={...db.marks};
+ db.books=db.books.filter(b=>!picked.has(b.id)||b.archived);for(const b of removed)delete db.marks[b.id];
+ try{persist()}catch(e){db.books=before;db.marks=marksBefore;throw e}actions.selectEnd();
+ for(const b of removed){
+  localStorage.removeItem('position:'+linkFile(b,'pos'));
+  if(b.kind==='local')await host('discard',{key:b.id})
+ }
+};
 app.oncontextmenu=e=>e.preventDefault();
 actions.layout=()=>{closeSheet();folded=false;db.list=!db.list;persist();shelf()};
 
@@ -220,7 +256,7 @@ let searchPage=0;
 actions.matches=d=>{searchPage+=+d;renderMatches();scrollTo(0,0)};
 function renderMatches(){
  const q=norm($('query').value);
- localBooks=db.books.filter(b=>(!$("dir").value||$("dir").value===(b.folder||"未分类"))&&norm(b.title+b.author).includes(q));
+ localBooks=railBooks().filter(b=>(!$("dir").value||$("dir").value===(b.folder||"未分类"))&&norm(b.title+b.author).includes(q));
  $('results').innerHTML=localBooks.slice(searchPage*60,searchPage*60+60).map(b=>bookRow(b,'read:'+b.id,progress(b))).join('')||empty('没有匹配的本地书籍');
  $('results').innerHTML+=(searchPage?btn('matches:-1','上一组','pill glass'):'')+(localBooks.length>(searchPage+1)*60?btn('matches:1','下一组','pill glass'):'')
 };
@@ -276,12 +312,12 @@ async function addLocal(f){
   const result=f.chapters?f:parseBook(f);
   let autoPhoto=f.autoPhoto;
   if(f.images?.length||result.embedded||f.wordSize){
-   autoPhoto=await host('finishImport',{key:f.id,covers:result.covers,embedded:result.embedded,imageOnly:result.imageOnly});
+   autoPhoto=await host('finishImport',{key:f.id,covers:result.covers,embedded:result.embedded,imageOnly:result.imageOnly,inlineImages:result.inlineImages});
    if(result.imageOnly){
     f.fixed=true;result.chapters=f.images.map((_,i)=>({title:'第 '+(i+1)+' 页'}))
    }
   }
-  const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',autoPhoto,fixed:!!f.fixed};
+  const b={title:result.title||f.name.replace(/\.[^.]+$/,''),author:result.author||'本地书籍',id:f.id||uid(),art:2,kind:'local',autoPhoto,pdf:f.fixed?!!f.pdf:undefined,fixed:!!f.fixed};
   await save(linkFile(b,'toc.json'),JSON.stringify(result.chapters));
   b.folder=f.folder;b.fileHash=f.fileHash;
   db.books.unshift(b);
@@ -301,7 +337,7 @@ const bookButton=(id,label,icon,primary=false)=>btn(id,ic(icon)+label,primary?'p
 function savedPage(b,reading){
  let body='<div class="flex space meta"><span>'+ic('book')+progress(b)+'</span><span>'+ic('mark')+(db.marks[b.id]?.length||0)+' 个书签</span></div>';
  body+=awardDetails(b);
- if(!reading)body+=row('remove:'+b.id,'移出书架','bin');
+ if(!reading)body+=row('bookOptions:'+b.id,'选择、移出或删除','more');
  const left=bookButton('coverOptions:'+b.id,b.photo||b.autoPhoto?'更换封面':'添加封面','image');
  const right=reading?bookButton('dismiss','返回阅读','book',true):bookButton('read:'+b.id,b.progress?'继续阅读':'开始阅读','book',true);
  bookPage(reading?'bookDetails':'info',b,body,left+right);
@@ -324,8 +360,7 @@ actions.photo=async(id,format='album')=>{
  if(key&&button?.isConnected&&dialog==='cover'&&b===bookBy(id))applyCover(b,key)
 };
 actions.restore=id=>applyCover(bookBy(id),null);
-actions.remove=id=>popup('remove','移出书架？','<p class="sub">移出《'+esc(bookBy(id).title)+'》并清除进度和书签，保留阅读统计。</p><div class="actions">'+btn('dismiss','取消','secondary')+btn('drop:'+id,'移出','primary')+'</div>');
-actions.drop=id=>{host('discard',{key:id}).catch(handle);db.books=db.books.filter(b=>b.id!==id);delete db.marks[id];persist();closeSheet();navigate(0)};
+actions.remove=id=>{picked=new Set([id]);actions.hidePicked()};
 const dateID=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
 function duration(ms){let min=Math.floor(ms/60000);return min>59?Math.floor(min/60)+' 小时 '+min%60+' 分钟':min?min+' 分钟':Math.floor(ms/1000)+' 秒'}
 function statistics(){

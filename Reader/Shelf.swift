@@ -276,7 +276,19 @@ struct Shelf: View {
     @AppStorage("app.appearance") private var mode=AppAppearance.system
     @EnvironmentObject private var library:Library
     @AppStorage("listMode") private var list = false
-    @State private var remove: Book?
+    @State private var removing=false
+    @State private var showingArchive=false
+    @State private var selectionIDs=Set<String>()
+    @State private var selecting=false
+    private var activeBooks:[Book] {library.state.books.filter{$0.archived != true}}
+    private func archiveBooks(_ ids:Set<String>,_ hidden:Bool){
+        library.archive(ids,hidden:hidden)
+        selectionIDs=[];selecting=false;rail=0
+    }
+    private func deleteSelected(){
+        library.deleteCopies(selectionIDs)
+        selectionIDs=[];selecting=false;rail=0
+    }
     @State private var order = 0
     @State private var rail = 0
     @State private var expanded=false
@@ -284,6 +296,7 @@ struct Shelf: View {
     @State private var previousTint:Color?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func fold(_ value:Bool) {
+        if !value {selectionIDs=[];selecting=false}
         withAnimation(reduceMotion ? nil:.easeInOut(duration:0.36)) { expanded=value }
     }
     private var foldButton:some View {
@@ -291,7 +304,7 @@ struct Shelf: View {
             HStack(spacing:10) {
                 ShelfGlyph("books.vertical").font(.system(size:16))
                 Text("全部藏书").font(.system(size:16,weight:.semibold))
-                Text("\(library.state.books.count)").font(.system(size:13,weight:.medium,design:.rounded))
+                Text("\(activeBooks.count)").font(.system(size:13,weight:.medium,design:.rounded))
                     .foregroundStyle(Color(hex:scheme == .dark ? 0xC9D5DF:0x425463)).monospacedDigit()
                 Path { p in
                     p.move(to:CGPoint(x:0,y:0))
@@ -332,7 +345,7 @@ struct Shelf: View {
     let add: ()->Void
     let folder: ()->Void
     var sorted: [Book] {
-        let books = library.state.books
+        let books = activeBooks
         switch order {
         case 1: return books.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case 2: return books
@@ -340,7 +353,7 @@ struct Shelf: View {
         }
     }
     var body: some View {
-        let recent = library.state.books.sorted { $0.lastOpened > $1.lastOpened }
+        let recent = activeBooks.sorted { $0.lastOpened > $1.lastOpened }
         let focus=recent.isEmpty ? nil:recent[(rail % recent.count + recent.count)%recent.count]
         let nearby=recent.isEmpty ? [] : [0,1,-1,2,-2,3,-3].prefix(recent.count).map {
             recent[((rail+$0)%recent.count+recent.count)%recent.count]
@@ -362,6 +375,7 @@ struct Shelf: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
                 #endif
                 Menu {
+                    Button("已移出 · 恢复书籍",systemImage:"tray") {showingArchive=true}
                     Menu("外观",systemImage:"circle.lefthalf.filled") {
                         Picker("外观",selection:Binding(get:{ mode },set:{ choice in
                             UserDefaults.standard.removeObject(forKey:"reader.night")
@@ -391,14 +405,27 @@ struct Shelf: View {
                 HStack {
                     foldButton
                     Spacer()
+                    Button(selecting ? "取消":"选择") {selecting.toggle();selectionIDs=[]}.padding(.horizontal,8)
+
                     Button { withAnimation(.easeInOut) { list.toggle() } } label:{
                         ShelfGlyph(list ? "square.grid.2x2":"list.bullet").frame(width:44,height:44)
                     }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("切换排列方式")
                 }.padding(.horizontal,22).padding(.vertical,14)
+                if selecting {
+                    HStack {
+                        Text("已选 \(selectionIDs.count) 本")
+                        Spacer()
+                        Button("移出书架"){archiveBooks(selectionIDs,true)}
+                        Button("删除",role:.destructive){removing=true}
+                    }.disabled(selectionIDs.isEmpty).padding(.horizontal,22)
+                } else {Text("长按书籍可选择、换封面、移出或删除").font(.caption).foregroundStyle(.secondary)}
                 ScrollView {
                 LazyVGrid(columns:list ? [GridItem(.flexible())]:[GridItem(.adaptive(minimum:88,maximum:150),spacing:18,alignment:.top)],alignment:.leading,spacing:25) {
                     ForEach(sorted) { b in
-                        Button { library.open(b) } label:{
+                        Button {
+                            if !selecting {library.open(b)}
+                            else if !selectionIDs.insert(b.id).inserted {selectionIDs.remove(b.id)}
+                        } label:{
                             let layout = list ? AnyLayout(HStackLayout(spacing:18)) : AnyLayout(VStackLayout(alignment:.leading,spacing:10))
                             layout {
                                 Cover(book:b).frame(width:list ? 63:nil).overlay(alignment:.topTrailing) {
@@ -419,10 +446,15 @@ struct Shelf: View {
                             }.contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .overlay(alignment:.topLeading) {
+                            if selecting {Image(systemName:selectionIDs.contains(b.id) ? "checkmark.circle.fill":"circle").font(.title2).background(.regularMaterial,in:Circle()).padding(3).allowsHitTesting(false)}
+                        }
                         .contextMenu {
+                            Button("选择",systemImage:"checkmark.circle"){selecting=true;selectionIDs=[b.id]}
                             Button("阅读",systemImage:"book") { library.open(b) }
                             Button("更换封面",systemImage:"slider.horizontal.3") { library.details = b }
-                            Button("移出书架",systemImage:"trash",role:.destructive) { remove = b }
+                            Button("移出书架",systemImage:"tray") { archiveBooks([b.id],true) }
+                            Button("删除应用内副本",systemImage:"trash",role:.destructive){selectionIDs=[b.id];removing=true}
                         }
                     }
                 }.padding(.horizontal,22).padding(.top,5).padding(.bottom,110)
@@ -472,8 +504,19 @@ struct Shelf: View {
         }
         .readerChange(of:library.state.books.map(\.id)) { _,_ in rail = 0 }
         .readerChange(of:library.current?.id) { _,id in if id != nil { rail = 0;expanded=false } }
-        .confirmationDialog("移出《\(remove?.title ?? "")》？",isPresented:Binding(get:{remove != nil},set:{if !$0 {remove=nil}}),titleVisibility:.visible,presenting:remove) { book in
-            Button("移出书架",role:.destructive) { library.remove(book) }
+        .confirmationDialog("删除所选 \(selectionIDs.count) 本的应用内副本？",isPresented:$removing,titleVisibility:.visible) {
+            Button("删除副本、进度和书签",role:.destructive){deleteSelected()}
+            Button("取消",role:.cancel){}
+        } message:{Text("无法撤销。保留外部原文件和统计。只想隐藏，请选移出书架，可在书架设置中恢复。")}
+        .sheet(isPresented:$showingArchive) {
+            NavigationStack {
+                List {
+                    Text("移出只隐藏书籍，保留进度和书签。").foregroundStyle(.secondary)
+                    ForEach(library.state.books.filter{$0.archived==true}) { book in
+                        HStack {Text(book.title);Spacer();Button("恢复"){archiveBooks([book.id],false)}}
+                    }
+                }.navigationTitle("已移出").toolbar {Button("完成"){showingArchive=false}}
+            }
         }
     }
 }

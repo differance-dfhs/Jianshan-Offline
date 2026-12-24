@@ -4,6 +4,8 @@ function parseBook({name,text='',files={},binary='',images=[],sections={},wordSi
  const ext=name.toLowerCase().split('.').pop(), chapters=[];
  let title='',author='',total=0,embedded='';
  const available=new Set(images),covers=[];
+ const imageIDs=new Map(images.map((path,id)=>[path,id]));
+ let inlineImages=false;
  function candidate(path){
   if(available.has(path)&&covers.length<12&&!covers.includes(path))covers.push(path)
  }
@@ -165,7 +167,14 @@ function parseBook({name,text='',files={},binary='',images=[],sections={},wordSi
     chapters.push(...parts);continue
    }
    if(/\.(?:svg|jpe?g|png)$/i.test(path)&&!files[path])continue;
-   const markup=xml(need(path));illustrations(path,markup);
+   let markup=xml(need(path));illustrations(path,markup);
+   if(plain(content(markup,'body')||markup)){
+    markup=markup.replace(/<(?:[\w.-]+:)?img\b[^>]*>/gi,tag=>{
+     const id=imageIDs.get(locate(path,attr(tag,'src')));
+     if(id==null)return '';
+     inlineImages=true;return '\n\uE000'+id+'\uE001\n'
+    }).replace(/<p\b[^>]*(?:align\s*=\s*["']center|text-align\s*:\s*center)[^>]*>/gi,'<p>\uE002')
+   }
    const fallback='第 '+(++i)+' 节';
    const body=content(markup,'body')||markup;
    const cuts=new Map();
@@ -213,7 +222,17 @@ function parseBook({name,text='',files={},binary='',images=[],sections={},wordSi
  }else if(['odt','ods','odp','ott'].includes(ext))add('',plain(need('content.xml')),true);
  else if(['mobi','azw','azw3','prc','pdb'].includes(ext)){
   const t=palmText(binary);
-  if(/<html|<p[ >]|<body/i.test(t))html(t,'正文');else add('',t,true)
+  const raw=content(t,'body')||t;
+  const headings=Array.from(raw.matchAll(/<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>/gi));
+  if(headings.length>1){
+   const preface=plain(raw.slice(0,headings[0].index));
+   if(preface)add('前言',preface);
+   for(let i=0;i<headings.length;i++){
+    const h=headings[i],label=plain(h[2]);
+    const body=plain(raw.slice(h.index+h[0].length,headings[i+1]?.index));
+    if(body)add(label,body)
+   }
+  }else if(/<html|<p[ >]|<body/i.test(t))html(t,'正文');else add('',t,true)
  }else if(ext==='fb2')fiction(text);
  else if(ext==='zip'||ext==='fbz'){
   for(const k of entries){
@@ -251,7 +270,7 @@ function parseBook({name,text='',files={},binary='',images=[],sections={},wordSi
  if(!chapters.length)fail('未找到正文，可能是图片版、加密或损坏的文档');
  for(const path of images)if(/cover|封面/i.test(path))candidate(path);
  for(const path of images)candidate(path);
- return {title:title.slice(0,250),author:author.slice(0,120),chapters,covers,embedded}
+ return {title:title.slice(0,250),author:author.slice(0,120),chapters,covers,embedded,inlineImages}
 }
 
 

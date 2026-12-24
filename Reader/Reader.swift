@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import PDFKit
 #if os(iOS)
 import UIKit
 #endif
@@ -49,6 +50,9 @@ struct Reader:View {
     @State private var controls = false
     @State private var panel:Panel?
     @State private var drag:CGFloat = 0
+    @State private var automatic=false
+    @State private var forward=true
+    @AppStorage("reader.autoDelay") private var autoDelay=30.0
     @State private var style:Typography
     @StateObject private var wallpaper = PageWallpaper()
     @State private var previousPaper = Paper.white
@@ -80,11 +84,26 @@ struct Reader:View {
         _style = State(initialValue:saved)
     }
     private var title:String { chapters.indices.contains(index) ? chapters[index].title : book.title }
-    var body:some View {
+    private var canAdvance:Bool {automatic && !controls && panel==nil && scenePhase == .active && ready && error==nil}
+    private func autoTurn() async {
+        while canAdvance && !Task.isCancelled {
+            do { try await Task.sleep(for:.seconds(autoDelay)) } catch {return}
+            guard canAdvance,!Task.isCancelled else{return}
+            if index+1>=chapters.count && (fixed || page+1 >= (pages?.ranges.count ?? 0)) {automatic=false;hint="全书完";return}
+            turn(1)
+        }
+    }
+    private var readingSurface:some View {
         ZStack {
             ReadingBackground(paper:style.paper,wallpaper:wallpaper).ignoresSafeArea()
-                .task { await wallpaper.restore() }
             paperView
+        }
+        .id(turnStyle == .cover ? "\(index)-\(page)" : "page")
+        .transition(.asymmetric(insertion:.identity,removal:.move(edge:forward ? .leading:.trailing)))
+    }
+    var body:some View {
+        ZStack {
+            readingSurface
             // Never mount the full-page gesture surface behind interactive controls.
             if ready && !rolling && !curling && !controls && panel == nil && error == nil {
                 touchView.transition(.identity)
@@ -108,7 +127,9 @@ struct Reader:View {
         .modifier(ReadingMeter(book:book,visible:ready && !controls && panel == nil && error == nil,event:index*100000+page))
         .preferredColorScheme(style.paper == .night ? .dark:.light)
         .readerChange(of:scenePhase) { _,phase in if phase != .active { syncScroll();library.flushPosition() } }
-        .onDisappear { narrator.stop();library.flushPosition() }
+        .task {await wallpaper.restore()}
+        .task(id:canAdvance) {await autoTurn()}
+        .onDisappear { narrator.schedule(0);narrator.stop();library.flushPosition() }
         .readerChange(of:index) { _,_ in narrator.stop() }
         .readerChange(of:style) { old,value in
             if (old.paper == .night) != (value.paper == .night) {
@@ -138,9 +159,9 @@ struct Reader:View {
             case .listen:
                 NarrationPanel(player:narrator,title:title,start:readAloud)
                     .onAppear { if !narrator.busy {readAloud()} }
-                    .presentationDetents([.height(310)]).presentationDragIndicator(.visible)
+                    .presentationDetents([.height(458),.large]).presentationDragIndicator(.visible)
             case .settings:
-                ReadingOptions(wallpaper:wallpaper,style:$style)
+                ReadingOptions(automatic:$automatic,wallpaper:wallpaper,style:$style)
                     .presentationDetents([.height(528),.large]).presentationDragIndicator(.visible)
                     #if os(macOS)
                     .frame(width:375,height:540)
@@ -187,7 +208,7 @@ struct Reader:View {
                                     index=n;page=p;anchor=o;record()
                                 },retry:{jump($0)},failed:failed,tapped:{ x in
                                     hasRead=true
-                                    if (0.3...0.7).contains(x.x) && (0.32...0.68).contains(x.y){toggle()}else{turn(bothNext || x.x>=0.30 ? 1:-1)}
+                                    if (0.3...0.7).contains(x.x) && (0.32...0.68).contains(x.y){toggle()}else{turn(bothNext || x.x>=0.40 ? 1:-1)}
                                 })
                             #endif
                         } else if curling && ready {
@@ -199,7 +220,7 @@ struct Reader:View {
                                 hasRead=true;record()
                             },tap:{ x in
                                 hasRead=true
-                                if (0.3...0.7).contains(x.x) && (0.32...0.68).contains(x.y) {toggle()}else{turn(bothNext || x.x>=0.30 ? 1:-1)}
+                                if (0.3...0.7).contains(x.x) && (0.32...0.68).contains(x.y) {toggle()}else{turn(bothNext || x.x>=0.40 ? 1:-1)}
                             })
                             #endif
                         } else if let fixedImage {
@@ -217,7 +238,7 @@ struct Reader:View {
                     #endif
                     Spacer()
                     if fixed { Text("\(index+1) / \(chapters.count) 页") } else if let pages { Text("\(page+1) / \(pages.ranges.count) 页") }
-                }.font(.system(size:11).monospacedDigit()).foregroundStyle(style.paper.ink.opacity(0.48)).frame(height:37)
+                }.font(.system(size:11).monospacedDigit()).foregroundStyle(style.paper.ink.opacity(0.48)).frame(height:style.footer ?? 37)
             }.padding(.trailing,verticalBook && pinned ? 48:0)
             .overlay(alignment:.trailing) {
                 if verticalBook && !controls && ready {
@@ -260,7 +281,7 @@ struct Reader:View {
                         .onTapGesture { p in
                             hasRead = true
                             if (0.30...0.70).contains(p.x/max(1,g.size.width)) && (0.32...0.68).contains(p.y/max(1,g.size.height)) { toggle() }
-                            else { turn(bothNext || p.x >= g.size.width*0.30 ? 1:-1) }
+                            else { turn(bothNext || p.x >= g.size.width*0.40 ? 1:-1) }
                         }
                         .gesture(DragGesture(minimumDistance:10).onChanged { v in
                             let d = v.translation
@@ -345,7 +366,7 @@ struct Reader:View {
             }.font(.system(size:14))
             }.padding(.horizontal,18).padding(.vertical,14).crystal(RoundedRectangle(cornerRadius:26)).lens("position",in:glass)
             HStack(spacing:0) {
-                if !fixed {tool(narrator.active ? "朗读中":"朗读","headphones") {syncScroll();controls=false;panel = .listen}}
+                if !fixed || (chapters.indices.contains(index) && chapters[index].text=="pdf") {tool(narrator.active ? "朗读中":"朗读","headphones") {syncScroll();controls=false;panel = .listen}}
                 tool("目录","list.bullet") { controls=false;panel = .toc }.accessibilityIdentifier("reader.toc")
                 tool("设置","slider.horizontal.3") { controls = false; panel = .settings }
                 tool(style.paper == .night ? "日间":"夜间",style.paper == .night ? "sun.max":"moon") { night() }
@@ -397,10 +418,20 @@ struct Reader:View {
         persistMarks()
     }
     private func readAloud(){
+        if fixed {
+            let url=Disk.folder.appendingPathComponent(book.dataID+"-pages"),target=index
+            narrator.status="正在提取本页文字…"
+            Task {
+                let text=await Task.detached { PDFDocument(url:url)?.page(at:target)?.string ?? "" }.value
+                guard index==target,panel == .listen else{return}
+                narrator.start(text)
+            }
+            return
+        }
         guard let pages,pages.ranges.indices.contains(page) else{narrator.status="正文尚未加载";return}
         let start=max(pages.start,rolling ? anchor:pages.ranges[page].location)
         guard start<pages.content.length else {narrator.status="本章已读完";return}
-        narrator.start((pages.content.string as NSString).substring(from:start))
+        narrator.start((pages.content.string as NSString).substring(from:start).replacingOccurrences(of:"\u{fffc}",with:""))
     }
     private func pullBookmark() {
         guard ready,!controls,panel==nil else{return}
@@ -439,7 +470,7 @@ struct Reader:View {
         if style.paper == .night { style.paper = previousPaper }
         else { previousPaper = style.paper; style.paper = .night }
     }
-    func toggle() { syncScroll();withAnimation(.easeOut(duration:0.16)) { controls.toggle() } }
+    func toggle() { if automatic {automatic=false;hint="自动翻页已暂停"};syncScroll();withAnimation(.easeOut(duration:0.16)) { controls.toggle() } }
     func jump(_ dest:Int,last:Bool = false,offset:Int=0) {
         guard chapters.indices.contains(dest) else { return }
         anchor=last ? Int.max:offset
@@ -454,15 +485,16 @@ struct Reader:View {
         #endif
     }
     func turn(_ delta:Int) {
+        forward=delta>0
         #if os(iOS)
         if rolling {scrollHandle.view?.advance(delta,animated:!reduceMotion);return}
         #endif
-        if fixed { jump(index+delta);return }
+        if fixed { withAnimation(turnStyle == .cover && !reduceMotion ? .easeOut(duration:0.32):nil){jump(index+delta)};return }
         guard let pages else { return }
         if pages.ranges.indices.contains(page+delta) {
             withAnimation(reduceMotion || turnStyle == .instant || turnStyle == .curl ? nil:.timingCurve(0.22,0.68,0.22,1,duration:0.27)) { drag=0;setPage(page+delta) }
         } else if chapters.indices.contains(index+delta) {
-            jump(index+delta,last:delta<0)
+            withAnimation(turnStyle == .cover && !reduceMotion ? .easeOut(duration:0.32):nil){jump(index+delta,last:delta<0)}
         } else { hint = delta>0 ? "全书完":"已是第一页" }
     }
     func setPage(_ dest:Int) {
@@ -496,7 +528,7 @@ struct Reader:View {
         // Resolve the user font registry on the UI thread before creating immutable frames.
         let faces=Typesetter.families(key.style.font)
         let task=Task.detached(priority:n==key.index ? .userInitiated:.utility) {
-            PreparedText(value:Typesetter(title:item.title,body:text,bounds:key.size,style:key.style,faces:faces,scroll:key.scroll))
+            PreparedText(value:Typesetter(title:item.title,body:text,bounds:key.size,style:key.style,faces:faces,scroll:key.scroll,pictures:LocalFile.pictures(target,text)))
         }
         let layout=await withTaskCancellationHandler(operation:{await task.value.value},onCancel:{task.cancel()})
         try Task.checkCancellation()
@@ -1075,9 +1107,24 @@ private struct ContinuousPaper:UIViewRepresentable {
     @Published var busy=false
     @Published var status="从本页开始 · 读至本章末尾"
     @Published var speed:Double=1
+    @Published var voiceID=UserDefaults.standard.string(forKey:"reader.voiceID") ?? "" {
+        didSet {UserDefaults.standard.set(voiceID,forKey:"reader.voiceID")}
+    }
+    @Published var minutes=0
+    private var timer:Task<Void,Never>?
+    func schedule(_ value:Int){
+        timer?.cancel();minutes=value
+        guard value>0 else{return}
+        timer=Task { [weak self] in
+            do {try await Task.sleep(for:.seconds(value*60))} catch{return}
+            self?.stop();self?.minutes=0;self?.status="定时已结束"
+        }
+    }
     override init(){super.init();engine.delegate=self}
     func start(_ text:String){
+        let remaining=minutes
         stop()
+        if remaining>0 {schedule(remaining)}
         guard !text.clean.isEmpty else{status="本页没有可朗读的文字";return}
         #if os(iOS)
         busy=true
@@ -1092,7 +1139,7 @@ private struct ContinuousPaper:UIViewRepresentable {
         let sample=text.prefix(300).unicodeScalars
         let language=sample.contains(where:{(0x3040...0x30FF).contains($0.value)}) ? "ja-JP":
             (sample.contains(where:{(0x3400...0x9FFF).contains($0.value)}) ? "zh-CN":"en-US")
-        guard let voice=AVSpeechSynthesisVoice(language:language) else {
+        guard let voice=ReaderVoiceProvider.resolve(voiceID,language) else {
             stop();status="请在系统设置中下载对应语言的朗读声音";return
         }
         speech.voice=voice
@@ -1106,6 +1153,7 @@ private struct ContinuousPaper:UIViewRepresentable {
         }
     }
     func stop(){
+        schedule(0)
         guard busy || current != nil else{return}
         current=nil;active=false;busy=false;status="从本页开始 · 读至本章末尾"
         engine.stopSpeaking(at:.immediate)
@@ -1143,6 +1191,13 @@ private struct NarrationPanel:View {
                 Text(title).font(.headline).lineLimit(1)
                 Text(player.status).font(.footnote).foregroundStyle(.secondary)
             }
+            Picker("定时停止",selection:Binding(get:{player.minutes},set:{player.schedule($0)})){
+                ForEach([0,5,15,30,45,60],id:\.self){n in Text(n==0 ? "不定时":"\(n) 分钟后停止").tag(n)}
+            }.pickerStyle(.menu)
+            Picker("朗读音色",selection:$player.voiceID) {
+                Text("自动选择系统音色").tag("")
+                ForEach(ReaderVoiceProvider.voices(),id:\.identifier){v in Text(v.name+" · "+v.language).tag(v.identifier)}
+            }.pickerStyle(.menu)
             HStack(spacing:8) {
                 ForEach([0.8,1.0,1.25,1.5],id:\.self) { rate in
                     Button {player.speed=rate;if player.busy {start()}} label:{
@@ -1156,5 +1211,14 @@ private struct NarrationPanel:View {
                     .frame(maxWidth:.infinity,minHeight:48).crystal(Capsule(),press:true)
             }
         }.padding(24).buttonStyle(.plain)
+    }
+}
+
+// Local voice-provider extension point. No remote endpoint or embedded token.
+@MainActor enum ReaderVoiceProvider {
+    static var voices:()->[AVSpeechSynthesisVoice] = {AVSpeechSynthesisVoice.speechVoices()}
+    static var resolve:(String,String)->AVSpeechSynthesisVoice? = { identifier,language in
+        if !identifier.isEmpty,let voice=AVSpeechSynthesisVoice(identifier:identifier){return voice}
+        return AVSpeechSynthesisVoice(language:language)
     }
 }

@@ -98,8 +98,22 @@ enum LocalFile {
         guard url.isFileURL else { throw Issue("请选择本地文件") }
         let access=url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        guard let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size<=limit else { throw Issue("文件超过 \(limit/1_000_000) MB") }
-        return try Data(contentsOf:url,options:.mappedIfSafe)
+        var error:NSError?
+        var result:Result<Data,Error>?
+        NSFileCoordinator().coordinate(readingItemAt:url,options:.withoutChanges,error:&error) { local in
+            result=Result {
+                let size=try local.resourceValues(forKeys:[.fileSizeKey]).fileSize
+                let tooLarge=Issue("文件超过 \(limit/1_000_000) MB")
+                if let size,size>limit { throw tooLarge }
+                let bytes=try Data(contentsOf:local,options:.mappedIfSafe)
+                guard bytes.count<=limit else { throw tooLarge }
+                guard !bytes.isEmpty else { throw Issue("文件为空，请先下载到本机") }
+                return bytes
+            }
+        }
+        if let error { throw Issue("文件提供方读取失败，请先保存到本机再导入。"+error.localizedDescription) }
+        guard let result else {throw Issue("没有取得本地文件")}
+        return try result.get()
     }
     static func decode(_ data:Data)throws -> String {
         if data.starts(with:[0xff,0xfe]) || data.starts(with:[0xfe,0xff]),let t=String(data:data,encoding:.utf16) { return t }
@@ -121,7 +135,7 @@ enum LocalFile {
     static func readBook(_ url:URL,bytes:Data?=nil,digest:String?=nil)throws -> (Book,[Chapter]) {
         let ext=url.pathExtension.lowercased()
         var book=Book(title:url.deletingPathExtension().lastPathComponent,author:"本地书籍",art:Int.random(in:1...6))
-        let data=try bytes ?? file(url,limit:150_000_000)
+        let data=try bytes ?? file(url,limit:256_000_000)
         book.fileHash=digest ?? hash(data)
         let packed=archives.contains(ext) || data.starts(with:[80,75,3,4])
         var payload:[String:Any]=["name":url.lastPathComponent]
@@ -194,6 +208,7 @@ enum LocalFile {
             context.setObject(read,forKeyedSubscript:"readWordBytes" as NSString)
         }
         context.evaluateScript(try String(contentsOf:script,encoding:.utf8))
+        if let ex=context.exception {throw Issue("本地解析器加载失败 "+(ex.toString() ?? ""))}
         let result=context.objectForKeyedSubscript("parseBook")?.call(withArguments:[payload])
         if let ex=context.exception { throw Issue(ex.toString() ?? "文档解析失败") }
         guard let dict=result?.toDictionary(),let items=dict["chapters"] as? [[String:String]] else { throw Issue("未找到可读正文") }
@@ -216,6 +231,10 @@ enum LocalFile {
                 if book.coverFile != nil { break }
             }
         } else if let s=dict["embedded"] as? String,!s.isEmpty,let bytes=Data(base64Encoded:s) { setCover(bytes) }
+        if dict["inlineImages"] as? Bool == true {
+            try FileManager.default.createDirectory(at:Disk.folder,withIntermediateDirectories:true)
+            try data.write(to:Disk.folder.appendingPathComponent(book.dataID+"-pages"),options:.atomic)
+        }
         var toc=items.map{Chapter(title:$0["title"] ?? "正文",text:$0["text"] ?? "",start:$0["start"].flatMap(Int.init),length:$0["length"].flatMap(Int.init))}
         // Keep inline and already-indexed chapters in their original order.
         if toc.reduce(0,{ $0 + $1.text.utf8.count }) > 128_000 {
@@ -223,6 +242,21 @@ enum LocalFile {
         }
         success=true
         return (book,toc)
+    }
+    static func pictures(_ book:Book,_ text:String)->[Int:CGImage]{
+        guard text.contains("\u{e000}"),UUID(uuidString:book.dataID) != nil,
+              let bytes=try? Data(contentsOf:Disk.folder.appendingPathComponent(book.dataID+"-pages"),options:.mappedIfSafe),
+              let archive=try? BookArchive(bytes) else{return [:]}
+        let names=archive.names.filter{images.contains(($0 as NSString).pathExtension.lowercased())}.sorted{$0.localizedStandardCompare($1) == .orderedAscending}
+        var result=[Int:CGImage]()
+        for row in text.split(separator:"\n") where row.first=="\u{e000}" && row.last=="\u{e001}" && row.count>2 {
+            if result.count>=12 {break}
+            guard let n=Int(row.dropFirst().dropLast()),names.indices.contains(n),result[n]==nil,
+                  let data=try? archive.read(names[n],limit:24_000_000),let src=CGImageSourceCreateWithData(data as CFData,nil) else{continue}
+            let opts:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:800,kCGImageSourceCreateThumbnailWithTransform:true]
+            result[n]=CGImageSourceCreateThumbnailAtIndex(src,0,opts as CFDictionary)
+        }
+        return result
     }
     static func render(_ book:Book,_ chapter:Chapter,_ index:Int,limit:Int=2400)throws -> CGImage {
         let url=Disk.folder.appendingPathComponent(book.dataID+"-pages")

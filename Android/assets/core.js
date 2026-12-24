@@ -61,7 +61,7 @@ document.addEventListener('click',async e=>{
   handle(ex)
  }
 });
-const defaults={gray:38,simplify:false,upright:false,font:0,weight:0,size:19,spacing:9,paragraphGap:0,track:.5,edge:24,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
+const defaults={indent:2,bottom:34,autoSeconds:30,oled:false,gray:38,simplify:false,upright:false,font:0,weight:0,size:19,spacing:10,paragraphGap:10,track:.5,edge:22,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
 const snapshot=ReaderHost.largeLibrary?.();
 let largeLibrary=!!snapshot;
 const db=JSON.parse(snapshot||localStorage.getItem('library')||'null')||{books:[],marks:{},days:{},prefs:{...defaults},list:false};

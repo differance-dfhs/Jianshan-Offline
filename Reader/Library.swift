@@ -29,6 +29,7 @@ struct Book: Codable, Identifiable, Equatable {
     var originalCover:String?
     var fixed:Bool?
     var chapter = 0
+    var archived:Bool?
     var offset = 0
     var progress: Double?
     var lastOpened = Date.distantPast
@@ -93,6 +94,27 @@ enum Disk {
     private let writes=DispatchQueue(label:"reader.library.save",qos:.utility)
     private var recording=false
     @Published var state = State() { didSet { if !recording { persist() } } }
+    func archive(_ ids:Set<String>,hidden:Bool) {
+        var books=state.books
+        for i in books.indices where ids.contains(books[i].id) {books[i].archived=hidden}
+        state.books=books
+    }
+    func deleteCopies(_ ids:Set<String>) {
+        guard writable else {message="书架只读，未删除副本";return}
+        var updated=state
+        let removed=updated.books.filter{ids.contains($0.id) && $0.archived != true}
+        guard !removed.isEmpty else{return}
+        updated.books.removeAll{ids.contains($0.id) && $0.archived != true}
+        // Retire metadata atomically before discarding the app's copy. Never use an import URL.
+        do {try writes.sync {try Disk.save(updated,"library.json")}}
+        catch { message=error.localizedDescription;return }
+        delayedRecord?.cancel();delayedRecord=nil
+        recording=true;state=updated;recording=false
+        for book in removed {
+            UserDefaults.standard.removeObject(forKey:"anchor."+book.dataID)
+            Disk.discard(book)
+        }
+    }
     func flushPosition() {
         if delayedRecord != nil { persist(background:true) }
         writes.sync {}
@@ -156,6 +178,12 @@ enum Disk {
         state.books[idx].lastOpened = Date()
         recording=false
         persist(background:true)
+        let key="anchor."+state.books[idx].dataID
+        if let saved=UserDefaults.standard.array(forKey:key) as? [Int],saved.count==2,saved.allSatisfy({$0>=0}) {
+            recording=true
+            state.books[idx].chapter=saved[0];state.books[idx].offset=saved[1]
+            recording=false
+        }
         current = state.books[idx]
     }
     func record(_ book:Book, chapter:Int, offset:Int, progress:Double) {
@@ -167,6 +195,9 @@ enum Disk {
         }
         if state.books[idx].chapter==chapter && state.books[idx].offset==offset && state.books[idx].progress==progress { return }
         var copy = state.books[idx]
+        if offset>=0 && offset<Int.max {
+            UserDefaults.standard.set([chapter,offset],forKey:"anchor."+book.dataID)
+        }
         copy.chapter = chapter; copy.offset = offset; copy.progress = progress
         // Coalesce flips instead of encoding every imported rule on the page-turn path.
         recording=true
@@ -193,10 +224,7 @@ enum Disk {
             catch { Disk.discard(book);throw error }
         } catch { message=error.localizedDescription }
     }
-    func remove(_ book:Book) {
-        state.books.removeAll { $0.id==book.id }
-        Disk.discard(book)
-    }
+
 }
 
 struct ReadingDay:Codable,Identifiable {
@@ -330,7 +358,7 @@ extension Library {
             do {
                 let hashes=known
                 let result=try await Task.detached { () throws -> Book? in
-                    let bytes=try LocalFile.file(url,limit:150_000_000)
+                    let bytes=try LocalFile.file(url,limit:256_000_000)
                     let digest=LocalFile.hash(bytes)
                     if hashes.contains(digest) { return nil }
                     let (book,chapters)=try LocalFile.readBook(url,bytes:bytes,digest:digest)

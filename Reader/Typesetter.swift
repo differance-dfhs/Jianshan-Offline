@@ -89,9 +89,11 @@ struct Typography: Equatable, Codable {
     var weight:Double? = 0
     var size:Double = 19
     var kern:Double = 0.5
-    var spacing:Double = 9
+    var spacing:Double = 10
     var paragraphGap:Double? = 13
-    var margin:Double = 24
+    var margin:Double = 22
+    var indent:Double?
+    var footer:Double?
     var paper = Paper.white
 }
 struct PageLayout: Equatable {
@@ -103,6 +105,7 @@ struct PageLayout: Equatable {
 }
 struct Typesetter {
     let frameOptions:CFDictionary?
+    private var art=[Int:CGImage]()
     let engine: CTFramesetter
     let rect:CGPath
     let opening:CGPath
@@ -123,7 +126,7 @@ struct Typesetter {
         return [ReadingFonts.selected(font).postscript,ReadingFonts.selected(script ?? 0).postscript]
     }
 
-    init(title:String,body:String,bounds:CGSize,style:Typography,faces:[String]?=nil,scroll:Bool=false) {
+    init(title:String,body:String,bounds:CGSize,style:Typography,faces:[String]?=nil,scroll:Bool=false,pictures:[Int:CGImage]=[:]) {
         let vertical=style.upright==true
         let options:CFDictionary?=vertical ? [kCTFrameProgressionAttributeName:CTFrameProgression.rightToLeft.rawValue] as CFDictionary:nil
         frameOptions=options
@@ -142,7 +145,8 @@ struct Typesetter {
         paragraph.alignment = .justified
         paragraph.lineSpacing = style.spacing
         paragraph.paragraphSpacing = style.paragraphGap ?? (style.spacing + 4)
-        paragraph.firstLineHeadIndent = (style.size + style.kern)*2
+        paragraph.firstLineHeadIndent = min((style.size + style.kern)*(style.indent ?? 2),max(0,(vertical ? bounds.height:bounds.width)-style.size*2))
+        paragraph.tailIndent = -max(2,style.size*0.08)
         let names=faces ?? Self.families(style.font),family=names[0]
         let color = style.paper == .night ? (style.paper.ink.cgColor ?? CGColor(gray:0.75,alpha:1)):CGColor(gray:(style.gray ?? 39)/255,alpha:1)
         rule=color.copy(alpha:0.68) ?? color
@@ -153,10 +157,27 @@ struct Typesetter {
             .paragraphStyle:heading,.foregroundColor:color])
         start = data.length
         let lines = display(body).split(separator:"\n").map { String($0).clean }.filter { !$0.isEmpty }
-        data.append(NSAttributedString(string:lines.joined(separator:"\n"),attributes:[
+        let attrs:[NSAttributedString.Key:Any]=[
             .font:CTFontCreateWithName(family as CFString,style.size,nil),.kern:style.kern,
             .strokeWidth:-min(5,max(0,style.weight ?? 0))*0.56,
-            .paragraphStyle:paragraph,.foregroundColor:color]))
+            .paragraphStyle:paragraph,.foregroundColor:color]
+        for (i,line) in lines.enumerated() {
+            var value=line,attributes=attrs
+            if line.first=="\u{e002}" || line.first=="\u{e000}" {
+                let centered=paragraph.mutableCopy() as! NSMutableParagraphStyle
+                centered.alignment = .center;centered.firstLineHeadIndent=0
+                value=String(line.dropFirst())
+                if line.first=="\u{e000}" {
+                    if let id=Int(value.dropLast()),let image=pictures[id] {
+                        art[data.length]=image;value="\u{fffc}"
+                        centered.minimumLineHeight=min(290,(vertical ? bounds.width:bounds.height)*0.34)
+                        attributes[.foregroundColor]=CGColor(gray:0,alpha:0)
+                    } else {value="〔插图〕"}
+                }
+                attributes[.paragraphStyle]=centered
+            }
+            data.append(NSAttributedString(string:value+(i+1<lines.count ? "\n":""),attributes:attributes))
+        }
         if vertical {data.addAttribute(.verticalGlyphForm,value:1,range:NSRange(location:0,length:data.length))}
         content = data
         let framesetter = CTFramesetterCreateWithAttributedString(data)
@@ -208,6 +229,27 @@ extension Typesetter {
         cg.scaleBy(x:1,y:-1)
         let frame=self.frame(page)
         CTFrameDraw(frame,cg)
+        if !art.isEmpty,let rows=CTFrameGetLines(frame) as? [CTLine] {
+            for (n,line) in rows.enumerated() {
+                guard let image=art[CTLineGetStringRange(line).location] else{continue}
+                let vertical=frameOptions != nil
+                // Fit the picture between the actual adjoining baselines, including the chapter opening.
+                let box=CTFrameGetPath(frame).boundingBox
+                func axis(_ i:Int)->CGFloat{
+                    var p=CGPoint.zero
+                    CTFrameGetLineOrigins(frame,CFRange(location:i,length:1),&p)
+                    return vertical ? p.x:p.y
+                }
+                let high=n>0 ? axis(n-1)-12 : (vertical ? box.maxX:box.maxY)
+                let low=n+1<rows.count ? axis(n+1)+min(64,max(24,CTLineGetBoundsWithOptions(rows[n+1],[]).height+5)) : max(vertical ? box.minX:box.minY,axis(n)-24)
+                let slot=max(1,min(290,high-low))
+                let ratio=min((vertical ? slot:size.width)/CGFloat(image.width),(vertical ? size.height:slot)/CGFloat(image.height))*0.94
+                let w=CGFloat(image.width)*ratio,h=CGFloat(image.height)*ratio
+                let x=vertical ? high-(slot+w)/2:(size.width-w)/2
+                let y=vertical ? (size.height-h)/2:high-(slot+h)/2
+                cg.draw(image,in:CGRect(x:x,y:y,width:w,height:h))
+            }
+        }
         guard page==0,let lines=CTFrameGetLines(frame) as? [CTLine],
               let last=lines.lastIndex(where:{CTLineGetStringRange($0).location < self.start}) else { return }
         var point=CGPoint.zero
@@ -345,10 +387,13 @@ enum WallpaperFile {
 }
 
 struct ReadingBackground:View {
+    @AppStorage("reader.oled") private var oled=false
     let paper:Paper
     @ObservedObject var wallpaper:PageWallpaper
     var body:some View {
-        paper.background.overlay {
+        (paper == .night && oled ? Color.black:paper.background).overlay {
+            if paper == .night && oled {Color.black}
+            else
             if wallpaper.enabled, let image = wallpaper.image {
                 GeometryReader { proxy in
                     Image(decorative:image,scale:1).resizable().scaledToFill()
@@ -427,10 +472,11 @@ struct BackgroundControls:View {
 }
 
 enum TurnStyle:String,CaseIterable {
-    case instant,smooth,curl,vertical
+    case instant,smooth,curl,vertical,cover
     var title:String { switch self {
         case .instant:"无动画"
         case .smooth:"平滑"
+        case .cover:"覆盖"
         case .curl:"仿真"
         case .vertical:"上下滚动"
     } }
@@ -456,6 +502,7 @@ private struct TurnSample:View {
                 }
             }
             switch mode {
+            case .cover: leaf(15,4);leaf(4,4)
             case .instant: leaf(9,4)
             case .smooth:
                 leaf(14,4,0.45)
@@ -491,6 +538,9 @@ struct OptionGlass:ViewModifier {
     }
 }
 struct ReadingOptions:View {
+    @Binding var automatic:Bool
+    @AppStorage("reader.autoDelay") private var autoDelay=30.0
+    @AppStorage("reader.oled") private var oled=false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @AppStorage("reader.pinNavigation") private var pinned=false
@@ -545,7 +595,7 @@ struct ReadingOptions:View {
         .background((scheme == .dark ? Color(hex:0x121214):Color.white).ignoresSafeArea())
         .confirmationDialog("恢复默认阅读设置？",isPresented:$resetting,titleVisibility:.visible) {
             Button("恢复默认",role:.destructive) {
-                style=Typography();pinned=false;hideStatus=false;bothNext=false;volume=false;turnStyle = .smooth;wallpaper.reset()
+                style=Typography();oled=false;autoDelay=30;automatic=false;pinned=false;hideStatus=false;bothNext=false;volume=false;turnStyle = .smooth;wallpaper.reset()
             }
         }
     }
@@ -574,6 +624,9 @@ struct ReadingOptions:View {
             }.glassGroup(distance:6)
             Text(turnStyle == .vertical ? "上下连续滚动，拉到顶部后再下拉添加书签。" : "左右滑动翻页，下拉添加书签，轻点中央打开菜单。")
                 .font(.footnote).foregroundStyle(.secondary)
+            Stepper("自动翻页 · 每 \(Int(autoDelay)) 秒",value:$autoDelay,in:5...120,step:5)
+            Button(automatic ? "暂停自动翻页":"开始自动翻页") {automatic.toggle();dismiss()}
+                .frame(maxWidth:.infinity,minHeight:44).crystal(Capsule(),press:true)
             HStack { Text("轻点左右两侧均翻到下一页");Spacer();Toggle("轻点左右两侧均翻到下一页",isOn:$bothNext).labelsHidden() }.frame(minHeight:48)
             Divider()
             HStack { Text("音量键翻页");Spacer();Toggle("音量键翻页",isOn:$volume).labelsHidden() }.frame(minHeight:48)
@@ -619,6 +672,7 @@ struct ReadingOptions:View {
             HStack { Text("隐藏系统状态栏");Spacer();Toggle("隐藏系统状态栏",isOn:$hideStatus).labelsHidden() }.frame(minHeight:46)
             HStack { Text("常驻书名操作栏");Spacer();Toggle("常驻书名操作栏",isOn:$pinned).labelsHidden() }.frame(minHeight:46)
             Divider()
+            Toggle("夜间使用 OLED 纯黑",isOn:$oled)
             Text("阅读背景").font(.headline)
             paperStrip
             BackgroundControls(style:style,wallpaper:wallpaper)
@@ -626,9 +680,17 @@ struct ReadingOptions:View {
     }
     private var typography:some View {
         Group {
+            HStack {
+                ForEach(0..<3,id:\.self) { i in
+                    Button(["紧凑","舒展","大字"][i]) {
+                        style.size=[17,20,29][i];style.spacing=[6,10,12][i];style.paragraphGap=[6.0,13,18][i]
+                        style.margin=[18,23,20][i];style.kern=0.5;style.indent=2;style.footer=36
+                    }.frame(maxWidth:.infinity,minHeight:40).crystal(Capsule(),press:true)
+                }
+            }
             Button { chooseFont=true } label:{
                 HStack {
-                    Text("正文字体").font(.system(size:15))
+                    Text("正文字体 · 导入").font(.system(size:15))
                     Spacer()
                     let face=ReadingFonts.selected(style.font)
                     Text(face.name).font(.custom(face.postscript,size:18)).lineLimit(1)
@@ -678,6 +740,8 @@ struct ReadingOptions:View {
                 #endif
             }
             VStack(spacing:4) {
+                row("缩进",Binding(get:{style.indent ?? 2},set:{style.indent=$0}),0...4,0.5)
+                row("页底",Binding(get:{style.footer ?? 37},set:{style.footer=$0}),24...98,2)
                 row("字号",$style.size,12...56,1)
                 row("字重",Binding(get:{ style.weight ?? 0 },set:{ style.weight=$0 }),0...5,1)
                 row("行距",$style.spacing,2...18,1)

@@ -6,7 +6,7 @@ let list=[],index=0,page=0,count=1,stride=0,nodes=[],bookText='',loading=false,r
 let controlState='';
 function meter(){
  const keys=!!(current&&active&&ready&&menu.hidden&&!dialog&&pref.volume),hide=!!(current&&pref.hideStatus);
- const expand=!!(hide&&pref.extendCutout);
+ const expand=!current||!!pref.extendCutout;
  const state=String(keys)+hide+expand;
  if(state!==controlState){controlState=state;ReaderHost.controls?.(keys,hide,expand)}
  let now=Date.now();
@@ -22,7 +22,7 @@ function meter(){
  }
  lastTick=ready&&current&&active&&menu.hidden&&!dialog&&now-idleAt<180000?now:0
 }
-function life(flag){if(!flag){finishTurn();reportScroll(stream,true);flushRead()}active=flag;if(flag){idleAt=Date.now();controlState=''}meter()}
+function life(flag){if(!flag){stopAuto();finishTurn();reportScroll(stream,true);flushRead()}active=flag;if(flag){idleAt=Date.now();controlState=''}meter()}
 document.addEventListener('visibilitychange',()=>life(!document.hidden));
 setInterval(()=>{if(current&&ready){meter();footer()}},10000);
 function navbar(){
@@ -42,24 +42,29 @@ function footer(){
 let appliedTheme='';
 function appearance(){
  let [,bg,color]=papers[pref.theme],dark=pref.theme===4;
+ if(dark&&pref.oled)bg='#000000';
+ reader.style.setProperty('--foot',pref.bottom+'px');
+ reader.style.setProperty('--indent',pref.indent+'em');
  document.body.classList.toggle('night',dark);
  reader.classList.toggle("pinned",!!pref.pinned);reader.style.backgroundColor=bg;reader.style.color=dark?color:'rgb('+Array(3).fill(pref.gray).join(',')+')';reader.style.setProperty('--edge',pref.edge+'px');
  const alpha=1-pref.opacity/100,mix=bg+Math.round(alpha*255).toString(16).padStart(2,'0');
  reader.style.backgroundImage=pref.wall&&pref.picture?'linear-gradient('+mix+','+mix+'),url(data/'+pref.picture+')':'none';
+ if(dark&&pref.oled)reader.style.backgroundImage='none';
  if(appliedTheme!==bg){ReaderHost.theme(bg,dark);appliedTheme=bg}
  meter()
 }
 function showMenu(flag){
- if(flag)reportScroll(stream,true);
+ if(flag){stopAuto();reportScroll(stream,true)}
  finishTurn();
  menu.hidden=!flag;running.hidden=folio.hidden=flag;meter();if(!flag){menu.innerHTML='';return}
  menu.innerHTML=`${navbar()}
  <div class="controls"><div class="glass"><div class="sub cut">${esc(list[index]?.title||'正在载入')}</div><div class="flex">${btn('jump:'+(index-1),current.fixed?'上一页':'上一章')}<input id="seek" aria-label="章节页码" type="range" min="0" max="${current.fixed?list.length-1:Math.max(count-1,1)}" value="${current.fixed?index:page}" ${count===1&&!current.fixed?'disabled':''}>${btn('jump:'+(index+1),current.fixed?'下一页':'下一章')}</div></div>
- <div class="glass tools">${btn('toc',ic('list')+'目录')}${current.fixed?'':btn('listen',ic('listen')+(speaking?'朗读中':'朗读'))}${btn('settings',ic('font')+'设置')}${btn('night',ic(pref.theme===4?'sun':'moon')+(pref.theme===4?'日间':'夜间'))}</div></div>`;
+ <div class="glass tools">${btn('toc',ic('list')+'目录')}${current.fixed&&current.pdf===false?'':btn('listen',ic('listen')+(speaking?'朗读中':'朗读'))}${btn('settings',ic('font')+'设置')}${btn('night',ic(pref.theme===4?'sun':'moon')+(pref.theme===4?'日间':'夜间'))}</div></div>`;
  if(current.fixed)$('seek').onchange=e=>loadChapter(+e.target.value);
  $('seek').oninput=e=>{if(ready&&!current.fixed)showPage(+e.target.value,false)}
 }
 function exitBook(){
+ stopAuto();
  stopSpeech();
  finishTurn();
  if(!current)return;reportScroll(stream,true);meter();flushRead();stopStream();neighbors.clear();ready=false;loading=false;turnID++;flowID++;
@@ -69,8 +74,12 @@ function exitBook(){
  document.body.style.overflow='';appTheme();hero=0;folded=true;navigate(0)
 }
 actions.exit=exitBook;
-actions.read=id=>{if(Date.now()<suppress)return;let b=bookBy(id);if(b)openBook(b);else toast('该书已移出书架')};
+actions.read=id=>{if(Date.now()<suppress)return;if(selectingBooks&&tab===0&&!folded)return togglePicked(id);let b=bookBy(id);if(b)openBook(b);else toast('该书已移出书架')};
 async function openBook(b){
+ if(!b.temporary)try{
+  const pos=JSON.parse(localStorage.getItem('position:'+linkFile(b,'pos')));
+  if(pos?.length===2&&pos.every(x=>Number.isSafeInteger(x)&&x>=0))[b.chapter,b.offset]=pos
+ }catch{}
  closeSheet();current=b;ready=false;list=[];loading=true;idleAt=Date.now();showMenu(false);
  {db.books=[b,...db.books.filter(x=>x.id!==b.id)];persist()}
  document.body.classList.remove('onShelf');
@@ -86,6 +95,7 @@ async function openBook(b){
  }catch(e){if(v===turnID){loading=false;message(e.message)}}
 }
 function message(t,wait=false){
+ pages.style.visibility='';
  reader.classList.remove('verticalBook');
  pages.style.transform='none';pages.style.transition='none';pages.style.columnWidth='auto';pages.style.font='15px system-ui';pages.style.letterSpacing='normal';
  running.innerHTML='';folio.innerHTML='';pages.innerHTML=`<div class="empty" style="margin-top:24vh">${esc(t)}<div class="wrap" style="justify-content:center;margin-top:20px">${btn('exit','返回书架','secondary')}${wait?'':btn('retryBook','重试','primary')+(list.length?btn('toc','目录','secondary'):'')}</div></div>`
@@ -96,6 +106,9 @@ actions.retryBook=()=>openBook(current);
 let stream=null,latestTOC=null,savePending=0;
 const neighbors=new Map(),offsets=new Map();
 function deferSave(){
+ if(current&&!current.temporary&&ready&&Number.isInteger(current.offset)){
+  try{const k='position:'+linkFile(current,'pos'),v=JSON.stringify([current.chapter,current.offset]);if(localStorage.getItem(k)!==v)localStorage.setItem(k,v)}catch{}
+ }
  if(!savePending)savePending=setTimeout(flushRead,650)
 }
 function flushRead(){clearTimeout(savePending);savePending=0;persist()}
@@ -121,10 +134,14 @@ function makeSection(n,txt){
  if(pref.simplify)txt=simplified(txt);
  const data=txt.split(/\r\n|\n|\r/).map(t=>t.trim()).filter(Boolean);
  if(!data.length)throw Error('正文为空');
- el.innerHTML='<h2>'+esc(pref.simplify?simplified(list[n].title):list[n].title)+'</h2>'+data.map(t=>'<p>'+esc(t)+'</p>').join('');
+ el.innerHTML='<h2>'+esc(pref.simplify?simplified(list[n].title):list[n].title)+'</h2>'+data.map(t=>{
+  const pic=/^\uE000(\d{1,5})\uE001$/.exec(t);
+  if(pic&&current.kind==='local')return '<p class="plate">\uFFFC<img loading="lazy" alt="插图" src="page/'+esc(current.id)+'/'+pic[1]+'"></p>';
+  return t.startsWith('\uE002')?'<p class="centered">'+esc(t.slice(1)||' ')+'</p>':'<p>'+esc(t)+'</p>'
+ }).join('');
  let start=0;
  const rows=Array.from(el.querySelectorAll('p'),p=>{let r={node:p.firstChild,start,len:p.textContent.length};start+=r.len;return r});
- return {n,el,nodes:rows,text:data.join('')}
+ return {n,el,nodes:rows,text:rows.map(r=>r.node.textContent).join('')}
 }
 function stopStream(){
  if(stream){clearTimeout(stream.timer);cancelAnimationFrame(stream.frame)}
@@ -141,7 +158,9 @@ function startStream(s,offset){
  reader.classList.add('continuous');
  pages.style.columnWidth='auto';pages.style.transform='none';pages.style.transition='none';
  pages.replaceChildren(s.el);activate(s);
- paper.scrollTop=offset<0?paper.scrollHeight:offset?charY(offset):0;
+ const target=offset<0?paper.scrollHeight:offset?charY(offset):0;
+ paper.scrollTop=target;
+ if(offset>0)state.resume={n:s.n,offset,target,top:paper.scrollTop};
  ready=true;loading=false;
  reportScroll(state,false);
  paper.onscroll=()=>{
@@ -167,13 +186,18 @@ function reportScroll(state,precise){
  if(!state||stream!==state||!current||!ready||!paper.clientHeight)return;
  const top=paper.scrollTop,h=paper.clientHeight;
  const s=state.items.reduce((v,i)=>i.el.offsetTop<=top+2?i:v,state.items[0]);
+ if(state.resume){
+  const r=state.resume;
+  if(Math.abs(top-r.top)>1)state.resume=null;
+  else if(paper.scrollHeight-h>=r.target&&Math.abs(r.top-r.target)>1){paper.scrollTop=r.target;r.top=paper.scrollTop;return reportScroll(state,true)}
+ }
  const y=Math.max(0,top-s.el.offsetTop),changed=s.n!==index;
  if(changed)activate(s);
  const p=clamp(Math.floor(y/h),0,count-1);
  idleAt=Date.now();
  if(precise||changed||page!==p||current.chapter!==index||!state.started){
   state.started=true;page=p;
-  const offset=readScrollAnchor(y);
+  const offset=state.resume?.n===index?state.resume.offset:readScrollAnchor(y);
   Object.assign(current,{chapter:index,offset,lastChapter:list[index].title,progress:(index+Math.min(1,(y+h)/s.el.offsetHeight))/list.length});
   deferSave();footer()
  }
@@ -201,8 +225,8 @@ async function extend(state,dir){
   const txt=await sectionAt(n);
   if(stream!==state)return;
   const s=makeSection(n,txt);
-  if(dir>0){state.items.push(s);pages.append(s.el);activate(state.items.find(i=>i.n===index))}
-  else{state.items.unshift(s);pages.prepend(s.el);paper.scrollTop+=s.el.offsetHeight}
+  if(dir>0){state.items.push(s);pages.append(s.el);activate(state.items.find(i=>i.n===index));if(state.resume)reportScroll(state,true)}
+  else{state.items.unshift(s);pages.prepend(s.el);paper.scrollTop+=s.el.offsetHeight;if(state.resume){state.resume.top+=s.el.offsetHeight;state.resume.target+=s.el.offsetHeight}}
   if(dir>0&&paper.scrollTop+paper.clientHeight*2>paper.scrollHeight)extend(state,1);
   if(dir<0&&paper.scrollTop<paper.clientHeight)extend(state,-1);
  }catch(e){
@@ -217,8 +241,8 @@ function scrollByScreen(d){
  const amount=paper.clientHeight-Math.max(20,pref.size+pref.spacing);
  paper.scrollBy({top:amount*d,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})
 }
-async function loadChapter(n,offset=0,keepPanel=false){
- if(speaking&&n!==index)stopSpeech();
+async function loadChapter(n,offset=0,keepPanel=false,coverDirection=0){
+ if(n!==index)stopSpeech();
  if(!current||!list[n])return toast(n<0?'已是第一章':'已到最后一章');
  meter();ready=false;loading=true;
  if(!keepPanel){showMenu(false);closeSheet()}
@@ -226,17 +250,19 @@ async function loadChapter(n,offset=0,keepPanel=false){
  try{
  const txt=await sectionAt(n);
  if(v!==turnID)return;
+ const oldPage=coverDirection&&pref.turnStyle==='cover'&&!pref.upright&&!matchMedia('(prefers-reduced-motion: reduce)').matches?curlCopy(page):null;
  const section=makeSection(n,txt);
  index=n;nodes=section.nodes;bookText=section.text;
  pages.style.transition='none';pages.style.transform='none';
  if(current.fixed){
-  pages.classList.remove('upright');count=1;page=0;stride=0;pages.style.columnWidth='auto';
+  pages.style.visibility='';pages.classList.remove('upright');count=1;page=0;stride=0;pages.style.columnWidth='auto';
   if(pref.turnStyle==='vertical')startStream(section,offset);
   else{pages.replaceChildren(txt);ready=true;loading=false;showPage(0,false,0)}
  }else{
-  pages.replaceChildren(...section.el.childNodes);
+  pages.style.visibility='hidden';pages.replaceChildren(...section.el.childNodes);
   await flow(offset);if(v!==turnID)return
  }
+ if(oldPage&&ready&&!stream)coverSheet(0,coverDirection,oldPage);
  if(!stream)prime(index);
  if(!db.hinted){db.hinted=true;persist();toast(pref.turnStyle==='vertical'?'上下滚动，轻点中央打开菜单':'左右滑动翻页，轻点中央打开菜单')}
  }catch(e){if(v===turnID){loading=false;message(e.message)}}
@@ -267,6 +293,7 @@ async function flow(offset){
  const size=Number(pref.size)||19,spacing=Number(pref.spacing??9);
  const height=size+Math.max(6,Math.round(size*.30))+spacing;
  Object.assign(pages.style,{fontSize:size+'px',lineHeight:height+'px',fontFamily:font+', sans-serif',letterSpacing:pref.track+'px',columnWidth:w+'px',transform:'none',transition:'none'});
+ pages.style.visibility='';
  if(pref.turnStyle==='vertical'){
   const el=document.createElement('section');el.dataset.chapter=index;
   el.append(...pages.childNodes);startStream({el,n:index,nodes,text:bookText},offset);
@@ -297,8 +324,21 @@ function firstOffset(p){
 }
 // A movable crease separates the exposed page from the flipped sheet. Mirror
 // the moving part across that line and shade both sides of its curved edge.
+let coverLayer=null;
+function pageFrame(){
+ const r=paper.getBoundingClientRect(),b=reader.getBoundingClientRect();
+ return 'position:absolute;overflow:hidden;left:'+(r.left-b.left)+'px;top:'+(r.top-b.top)+'px;width:'+r.width+'px;height:'+r.height+'px'
+}
+function coverSheet(from,to,oldPage=null){
+ const layer=coverLayer=document.createElement('div'),frame=document.createElement('div');
+ layer.className='paperLeaf';layer.style.background=getComputedStyle(reader).background;
+ frame.style.cssText=pageFrame();frame.append(oldPage||curlCopy(from));layer.append(frame);reader.append(layer);
+ const motion=layer.animate([{transform:'translateX(0)'},{transform:'translateX('+(to>from?-100:100)+'%)'}],{duration:310,easing:'cubic-bezier(.2,.65,.25,1)'});
+ motion.onfinish=motion.oncancel=()=>{layer.remove();if(coverLayer===layer)coverLayer=null}
+}
 let activeTurn=null;
 function finishTurn(){
+ coverLayer?.remove();coverLayer=null;
  const a=activeTurn;if(!a)return;
  activeTurn=null;cancelAnimationFrame(a.raf);a.layer.remove()
 }
@@ -310,11 +350,12 @@ function curlCopy(p){
 }
 function startFold(d,from,interactive,y){
  finishTurn();
- const box=paper.getBoundingClientRect(),w=box.width,h=box.height;
+ const box=reader.getBoundingClientRect(),w=box.width,h=box.height;
  const layer=document.createElement('div');layer.className='paperLeaf';layer.setAttribute('aria-hidden','true');
  layer.innerHTML='<div class="foldFace"></div><div class="foldBack"></div><div class="foldLight"></div>';
  const [face,back,light]=layer.children;
- face.style.backgroundColor=back.style.backgroundColor=papers[pref.theme][1];
+ for(const side of [face,back])side.style.background=getComputedStyle(reader).background;
+ const frame=document.createElement('div');frame.style.cssText=pageFrame();face.append(frame);
  const state=activeTurn={layer,face,back,light,w,h,d,from,interactive,y:clamp(y-box.top,0,h),p:0,dy:0};
  const other=from+d;
  if(interactive&&(other<0||other>=count)){
@@ -325,12 +366,12 @@ function startFold(d,from,interactive,y){
    const target=pages.cloneNode(false);target.removeAttribute('id');
    const section=makeSection(index+d,current.fixed?txt.cloneNode():txt);
    target.append(...section.el.childNodes);target.style.transition='none';target.style.transform='none';
-   face.append(target);
+   frame.append(target);
    if(d<0&&stride>0)target.style.transform='translateX('+(-Math.max(0,Math.round((target.scrollWidth+48)/stride)-1)*stride)+'px)'
   }).catch(()=>{})
- }else face.append(curlCopy(interactive?other:from));
+ }else frame.append(curlCopy(interactive?other:from));
 
- paper.append(layer);paintFold(state,0,0);return state
+ reader.append(layer);paintFold(state,0,0);return state
 }
 function paintFold(a,p,dy){
  a.p=p;a.dy=dy;
@@ -391,6 +432,9 @@ function showPage(p,animate=true,anchor=undefined){
  finishTurn();
  const leaf=!pref.upright&&animate&&from!==page&&pref.turnStyle==='curl';
  if(leaf)animate=false;
+ if(animate&&from!==page&&pref.turnStyle==='cover'){
+  animate=false;coverSheet(from,page)
+ }
  if(anchor===undefined&&from===page&&current.chapter===index)anchor=current.offset;
  if(anchor==null)anchor=firstOffset(page);
  pages.style.transition=animate?'transform 270ms cubic-bezier(.22,.68,.22,1)':'none';
@@ -406,13 +450,13 @@ function turn(d){
   settleFold(startFold(d,page,true,paper.getBoundingClientRect().bottom-30),true);return
  }
  if(page+d>=0&&page+d<count)showPage(page+d);
- else if(list[index+d])loadChapter(index+d,d<0?-1:0);
+ else if(list[index+d])loadChapter(index+d,d<0?-1:0,false,d);
  else{showPage(page);toast(d>0?'已读至目录末尾':'已是第一页')}
 }
 actions.jump=(n,off)=>loadChapter(+n,+off||0);
 let touch=null,skipTap=0;
 reader.addEventListener('touchstart',e=>{
- if(touch?.fold)finishTurn();touch=null;if(stream&&menu.hidden&&paper.scrollTop>0)return;
+ if(autoPage){stopAuto();toast('已暂停自动翻页')}if(touch?.fold)finishTurn();touch=null;if(stream&&menu.hidden&&paper.scrollTop>0)return;
  if(!ready||e.target.closest('button,input')||e.touches.length!==1)return;
  let t=e.touches[0];touch={x:t.clientX,y:t.clientY,at:performance.now()}
 },{passive:true});
@@ -431,7 +475,7 @@ reader.addEventListener('touchmove',e=>{
 reader.addEventListener('touchend',e=>{
  if(!touch)return;let a=touch;touch=null;
  let t=e.changedTouches[0],dx=t.clientX-a.x,dy=t.clientY-a.y;
- if(menu.hidden&&!dialog&&dy>Math.abs(dx)*1.65&&dy>0){
+ if(menu.hidden&&!dialog&&dy>Math.abs(dx)*1.65&&dy>=12){
   if(!stream){finishTurn();showPage(page,false)}
   if(e.cancelable)e.preventDefault();skipTap=Date.now()+320;
   if(dy>=52){if(pageMark())toast('本页已有书签');else actions.bookmark(true)}
@@ -439,12 +483,12 @@ reader.addEventListener('touchend',e=>{
  }
  if(stream)return;
  if(a.fold){
-  if(e.cancelable)e.preventDefault();skipTap=Date.now()+300;
+  if(e.cancelable)e.preventDefault();skipTap=Date.now()+80;
   const distance=-dx*a.fold.d;
   settleFold(a.fold,distance>=16);return
  }
  if(Math.max(Math.abs(dx),Math.abs(dy))<12){if(menu.hidden)showPage(page,false);return}
- if(e.cancelable)e.preventDefault();skipTap=Date.now()+300;
+ if(e.cancelable)e.preventDefault();skipTap=Date.now()+80;
  if(!menu.hidden){if(dy< -45)settings();else if(dy>45)showMenu(false);return}
  if(Math.abs(dx)>=12)turn(dx<0?1:-1);else if(Math.abs(dy)>=18)turn(dy<0?1:-1);else showPage(page)
 },{passive:false});
@@ -452,7 +496,7 @@ reader.addEventListener('touchcancel',()=>{touch=null;if(ready&&!stream)showPage
 reader.addEventListener('click',e=>{
  if(!ready||Date.now()<skipTap||e.target.closest('button,input,.controls'))return;
  if(!menu.hidden){if(e.target===menu)showMenu(false);return}
- const f=e.clientX/innerWidth,g=e.clientY/innerHeight;if(f>.30&&f<.70&&g>.32&&g<.68)showMenu(true);else turn(pref.bothNext||f>=.30?1:-1)
+ const f=e.clientX/innerWidth,g=e.clientY/innerHeight;if(f>.30&&f<.70&&g>.32&&g<.68)showMenu(true);else turn(pref.bothNext||f>=.40?1:-1)
 });
 let resize;
 // Insets arrive in device pixels. Only the paper background extends under the camera.
@@ -517,12 +561,13 @@ function toc(mode='0'){
 actions.toc=toc;
 actions.delmark=i=>{marks().splice(+i,1);persist();footer();showMenu(true);toc('1')};
 let optionTab=0;
-const turnOptions=[['instant','无动画'],['smooth','平滑'],['curl','仿真'],['vertical','上下滚动']];
+const turnOptions=[['instant','无动画'],['smooth','平滑'],['curl','仿真'],['cover','覆盖'],['vertical','上下滚动']];
 function turnSample(k){
  const lines='<path opacity=".55" d="M0 0h13M0 5h13M0 10h7" transform="translate(5 8)"/>';
  const page='<rect width="23" height="31" rx="4" fill="currentColor" fill-opacity=".04"/>'+lines;
  const sample={
   instant:'<g transform="translate(9 4)">'+page+'</g>',
+  cover:'<g opacity=".4" transform="translate(15 4)">'+page+'</g><g transform="translate(3 4)">'+page+'</g>',
   smooth:'<g opacity=".55" transform="translate(14 4)">'+page+'</g><path d="M24 25H3l5-5M3 25l5 5"/>',
   curl:'<g transform="translate(8 5)"><path d="M0 0H25V16Q22 27 11 30H0ZM11 30Q10 15 25 16"/>'+lines+'</g>',
   vertical:'<g transform="translate(3 4)" opacity=".65">'+page+'</g><path d="M30 11l4-4 4 4M34 7v26m-4-4 4 4 4-4"/>'
@@ -542,6 +587,23 @@ function paperStrip(){
   return '<button type="button" data-a="theme:'+i+'" aria-label="'+esc(name)+'" aria-pressed="'+selected+'" style="background-color:'+bg+';color:'+ink+'">'+(selected?ic('check'):'')+'</button>'
  }).join('')+'</div>'
 }
+let autoPage=0;
+function stopAuto(){clearInterval(autoPage);autoPage=0}
+actions.autoRead=()=>{
+ if(autoPage){stopAuto();return settings()}
+ closeSheet();showMenu(false);toast('自动翻页中 · 轻点中央暂停');
+ autoPage=setInterval(()=>{
+  if(!current||!active||dialog||!menu.hidden){stopAuto();return}
+  if(!ready)return;
+  const end=stream?paper.scrollTop+paper.clientHeight>=paper.scrollHeight-1:page+1>=count;
+  if(end&&index+1>=list.length){stopAuto();toast('全书完');return}
+  turn(1)
+ },Math.max(5,pref.autoSeconds)*1000)
+};
+actions.preset=i=>{
+ const [size,spacing,paragraphGap,edge]=[[17,6,6,18],[20,10,13,23],[29,12,18,20]][+i];
+ Object.assign(pref,{size,spacing,paragraphGap,edge,indent:2,track:.5,bottom:36});persist();appearance();flow(current.offset);settings()
+};
 function settings(){
  finishTurn();
  const scrollLeft=sheet.querySelector('.papers')?.scrollLeft||0;
@@ -550,14 +612,14 @@ function settings(){
  let tabs='<div class="optionTabs">'+[['排版','font'],['翻页','book'],['显示','sun']].map(([t,i],k)=>btn('panel:'+k,ic(i)+t,'pill glass '+(k===optionTab?'chosen':''))).join('')+'</div>';
  let html;
  if(optionTab===0){
-  html=btn('fonts','正文字体<span class="cut" style="font-family:'+fonts[pref.font][1]+'">'+esc(fonts[pref.font][0])+'</span>'+ic('next'),'fontChoice glass')+
-  [['size','字号',12,56,1],['weight','字重',0,5,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2]].map(optionsRange).join('')
+  html='<div class="flex space">'+['紧凑','舒展','大字'].map((t,i)=>btn('preset:'+i,t,'pill glass')).join('')+btn('fontImport','＋ 导入字体','pill glass')+'</div>'+btn('fonts','正文字体<span class="cut" style="font-family:'+fonts[pref.font][1]+'">'+esc(fonts[pref.font][0])+'</span>'+ic('next'),'fontChoice glass')+
+  [['size','字号',12,56,1],['weight','字重',0,5,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2],['indent','缩进',0,4,.5],['bottom','页底',24,98,2]].map(optionsRange).join('')
  }else if(optionTab===1){
   html='<div class="optionTabs turns">'+turnOptions.map(([k,t])=>btn('effect:'+k,turnSample(k)+'<span>'+t+'</span>'+ic('check'),'turnChoice '+((pref.turnStyle||'smooth')===k?'chosen':''))).join('')+'</div>'+
   '<p class="sub">'+(pref.turnStyle==='vertical'?'滚到顶部后下拉添加书签。':'左右滑动翻页，下拉添加书签。')+'轻点中间打开菜单。</p>'+
-  optionRow('bothNext','轻点左右两侧均翻到下一页')+optionRow('volume','音量键翻页')+'<p class="sub">音量减翻到下一页，音量加返回上一页。</p>'
+  optionsRange(['autoSeconds','秒/页',5,120,5])+btn('autoRead',autoPage?'暂停自动翻页':'开始自动翻页','pill glass wide')+optionRow('bothNext','轻点左右两侧均翻到下一页')+optionRow('volume','音量键翻页')+'<p class="sub">音量减翻到下一页，音量加返回上一页。</p>'
  }else{
-  html=(current.fixed?'':optionRow('upright','竖排 · 从右向左')+optionRow('simplify','繁体转简体')+(pref.theme===4?'':optionsRange(['gray','灰度',0,128,1])))+optionRow('hideStatus','隐藏系统状态栏')+optionRow('extendCutout','扩展到刘海')+optionRow('pinned','常驻书名操作栏')+
+  html=(current.fixed?'':optionRow('upright','竖排 · 从右向左')+optionRow('simplify','繁体转简体')+(pref.theme===4?'':optionsRange(['gray','灰度',0,128,1])))+optionRow('oled','夜间使用 OLED 纯黑')+optionRow('hideStatus','隐藏系统状态栏')+optionRow('extendCutout','扩展到刘海')+optionRow('pinned','常驻书名操作栏')+
   '<h3>阅读背景</h3>'+paperStrip()+
   '<div class="flex pickPaper">'+btn('wall',ic('image')+'相册','glass pill')+btn('wallFile','文件','glass pill')+btn('wallJSON','导入 JSON','glass pill')+(pref.picture?btn('wallToggle',pref.wall?'关闭图片':'启用图片','tint'):'')+'</div><div role="status" class="sub" id="wallError" hidden></div>'+
   (pref.picture&&pref.wall?optionsRange(['opacity','浓度',0,100,1]):'')
@@ -579,11 +641,12 @@ function settings(){
   if(item.id==='upright'&&item.checked)pref.turnStyle='smooth';
   persist();meter();
   if(item.id==='upright'||item.id==='simplify'){stopSpeech();loadChapter(index,current.offset,true)}
-  if(item.id==='hideStatus')$('extendCutout').disabled=!item.checked;
+
+  if(item.id==='oled')appearance();
   if(item.id==='hideStatus'||item.id==='extendCutout')scheduleReflow();
   if(item.id==='pinNav'){reader.classList.toggle('pinned',pref.pinned);flow(current.offset)}
  };
- if($('extendCutout'))$('extendCutout').disabled=!pref.hideStatus;
+
  sheet.scrollTop=oldTop;
  const anchor=current.offset;
  for(let slider of sheet.querySelectorAll('[data-opt]'))slider.oninput=()=>{
@@ -597,6 +660,7 @@ function queueAdjustment(anchor,key){
  if(key==='weight'){
   pages.style.setProperty('--body-ink',clamp(pref.weight,0,5)*.0056+'em');persist();return
  }
+ if(key==='bottom'||key==='indent')appearance();
  if(key==='edge')reader.style.setProperty('--edge',pref.edge+'px');
  if(key==='opacity'||key==='gray'){persist();appearance();return}
  if(adjustmentFrame)return;
@@ -610,7 +674,7 @@ actions.askReset=()=>popup('confirm','恢复默认阅读设置？',btn('default'
 actions.panel=k=>{optionTab=+k;settings()};
 actions.effect=k=>{
  const change=(pref.turnStyle==='vertical')!==(k==='vertical');
- const was=pref.upright;if(k==='vertical'||k==='curl')pref.upright=false;pref.turnStyle=k;persist();settings();if(change||was!==pref.upright)flow(current.offset)
+ const was=pref.upright;if(k==='vertical'||k==='curl'||k==='cover')pref.upright=false;pref.turnStyle=k;persist();settings();if(change||was!==pref.upright)flow(current.offset)
 };
 actions.nudge=(k,d)=>{
  const slider=sheet.querySelector('[data-opt="'+k+'"]');if(+d>0)slider.stepUp();else slider.stepDown();slider.oninput()
@@ -683,17 +747,35 @@ actions.fontImport=async()=>{
 };
 
 
+// A locally bundled adapter may implement speech, voiceList and chooseVoice.
+const voiceProvider=()=>window.readerVoiceProvider||ReaderHost;
+let speechTimer=0,sleepMinutes=0,voiceText='',voiceSession=0;
+function setSleep(n){
+ clearTimeout(speechTimer);sleepMinutes=n;
+ if(n)speechTimer=setTimeout(()=>{stopSpeech();if(dialog==='listen')speechPanel();toast('定时已结束')},n*60000)
+}
+actions.sleep=n=>{setSleep(+n);speechPanel()};
+function refreshVoices(){if(dialog==='listen')speechPanel()}
+function voiceControls(){
+ let choices=[];
+ try{choices=JSON.parse(voiceProvider().voiceList?.()||'[]')}catch{}
+ return '<label class="line">音色<select id="voiceSelect"><option value="">自动选择系统音色</option>'+choices.map(v=>'<option '+(v===pref.voice?'selected':'')+' value="'+esc(v)+'">'+esc(v)+'</option>').join('')+'</select></label><div class="flex space">'+[0,5,15,30,60].map(n=>btn('sleep:'+n,n?n+' 分':'不定时',n===sleepMinutes?'primary':'pill glass')).join('')+'</div>'
+}
+document.addEventListener('change',e=>{
+ if(e.target.id==='voiceSelect'){pref.voice=e.target.value;persist();voiceProvider().chooseVoice?.(pref.voice)}
+});
 let speechID=0,speaking=false,speechOffset=0,speechBook='',speechChapter=-1;
 function stopSpeech(){
- if(speaking)ReaderHost.speech('',1,++speechID);
+ voiceSession++;setSleep(0);
+ if(speaking)voiceProvider().speech('',1,++speechID);
  speaking=false;speechBook=''
 }
 function speakNext(){
  if(!speaking||current?.id!==speechBook||speechChapter!==index){stopSpeech();return}
- if(speechOffset>=bookText.length){stopSpeech();if(dialog==='listen')speechPanel();return}
- let next=bookText.slice(speechOffset,speechOffset+160).match(/^[\s\S]*?[。！？.!?]|^[\s\S]+/)[0];
+ if(speechOffset>=voiceText.length){stopSpeech();if(dialog==='listen')speechPanel();return}
+ let next=voiceText.slice(speechOffset,speechOffset+160).match(/^[\s\S]*?[。！？.!?]|^[\s\S]+/)[0];
  if(/[\uD800-\uDBFF]$/.test(next))next=next.slice(0,-1);
- ReaderHost.speech(next,pref.speed||1,++speechID);
+ voiceProvider().speech(next,pref.speed||1,++speechID);
  speechOffset+=next.length
 }
 function speechEnded(id,ok){
@@ -701,14 +783,19 @@ function speechEnded(id,ok){
  if(!ok){stopSpeech();toast('请在系统中安装对应的离线语音');if(dialog==='listen')speechPanel();return}
  speakNext()
 }
-actions.listen=()=>{if(!speaking&&ReaderHost.speech)actions.speak();else speechPanel()};
-function speechPanel(){popup('listen','朗读', '<div class="voice">'+ic('listen')+'<h3>'+esc(list[index].title)+'</h3><small>从本页开始 · 读至本章末尾</small><div class="flex">'+[.8,1,1.25,1.5].map(x=>btn('speed:'+x,x+'×',(pref.speed||1)===x?'primary':'pill glass')).join('')+'</div>'+btn('speak',speaking?'停止朗读':'开始朗读','primary wide')+'</div>')}
-actions.speed=x=>{pref.speed=+x;persist();if(speaking){stopSpeech();actions.speak()}else speechPanel()};
-actions.speak=()=>{
+actions.listen=()=>{if(!speaking&&voiceProvider().speech)return actions.speak();else speechPanel()};
+function speechPanel(){popup('listen','朗读', '<div class="voice">'+ic('listen')+'<h3>'+esc(list[index].title)+'</h3><small>'+(current.fixed?'朗读当前页':'从本页开始 · 读至本章末尾')+'</small>'+voiceControls()+'<div class="flex">'+[.8,1,1.25,1.5].map(x=>btn('speed:'+x,x+'×',(pref.speed||1)===x?'primary':'pill glass')).join('')+'</div>'+btn('speak',speaking?'停止朗读':'开始朗读','primary wide')+'</div>')}
+actions.speed=x=>{pref.speed=+x;persist();if(speaking){speaking=false;voiceProvider().speech('',1,++speechID);return actions.speak()}else speechPanel()};
+actions.speak=async()=>{
  if(speaking)stopSpeech();
  else{
-  if(!ReaderHost.speech)return toast('当前设备未提供离线语音');
-  speechBook=current.id;speechChapter=index;speechOffset=current.offset||0;speaking=true;speakNext()
+  if(!voiceProvider().speech)return toast('当前设备未提供离线语音');
+  const session=++voiceSession,b=current,n=index;
+  voiceProvider().chooseVoice?.(pref.voice||'');
+  const text=b.fixed?await host('pdfText',{key:b.id,index:n}):bookText;
+  if(session!==voiceSession||current!==b||index!==n)return;
+  if(!text?.trim())return toast('本页没有文字层，不能朗读');
+  voiceText=text;speechBook=b.id;speechChapter=n;speechOffset=b.fixed?0:b.offset||0;speaking=true;speakNext()
  }
  speechPanel()
 };

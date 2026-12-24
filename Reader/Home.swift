@@ -116,7 +116,7 @@ struct Home:View {
         .sheet(item:$library.details,onDismiss:{
             if let pendingRead { library.open(pendingRead);self.pendingRead=nil }
         }) { book in BookDetails(original:book,onRead:{pendingRead=$0}) }
-        .fileImporter(isPresented:$picking,allowedContentTypes:[.data]) { result in
+        .fileImporter(isPresented:$picking,allowedContentTypes:[.item]) { result in
             do {
                 let url = try result.get()
                 Task { await library.importBook(url) }
@@ -137,7 +137,7 @@ private struct LocalSearch:View {
     @State private var directory=""
     @State private var query=""
     var body:some View {
-        let matches=library.state.books.filter { (directory.isEmpty || ($0.sourceFolder ?? "未分类")==directory) && (query.clean.isEmpty || ($0.title+" "+$0.author).localizedCaseInsensitiveContains(query.clean)) }
+        let matches=library.state.books.filter { $0.archived != true && (directory.isEmpty || ($0.sourceFolder ?? "未分类")==directory) && (query.clean.isEmpty || ($0.title+" "+$0.author).localizedCaseInsensitiveContains(query.clean)) }
         List {
             Picker("所在目录",selection:$directory) {
                 Text("所有目录").tag("")

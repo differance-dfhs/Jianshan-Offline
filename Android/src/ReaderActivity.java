@@ -315,6 +315,7 @@ public final class ReaderActivity extends Activity {
     private TextToSpeech speaker;
     private boolean speechReady;
     private int speechGeneration;
+    private volatile String voiceName="",voiceOptions="[]";
     private String phrase="";
     private float speed;
     private void playPhrase(){
@@ -325,6 +326,16 @@ public final class ReaderActivity extends Activity {
         if(speaker.getVoices()!=null)for(Voice voice:speaker.getVoices()){
             if(!voice.isNetworkConnectionRequired() && voice.getLocale().getLanguage().equals(language.getLanguage())
                     && (selected==null||voice.getQuality()>selected.getQuality()))selected=voice;
+        }
+        JSONArray voices=new JSONArray();
+        if(speaker.getVoices()!=null)for(Voice v:speaker.getVoices()){
+            if(v.isNetworkConnectionRequired())continue;
+            voices.put(v.getName());
+            if(v.getName().equals(voiceName))selected=v;
+        }
+        if(!voiceOptions.equals(voices.toString())){
+            voiceOptions=voices.toString();
+            event("window.refreshVoices&&refreshVoices()");
         }
         if(selected!=null&&speaker.setVoice(selected)==TextToSpeech.SUCCESS){
             speaker.setSpeechRate(speed);
@@ -358,6 +369,8 @@ public final class ReaderActivity extends Activity {
             try{save("library-large.json",data.getBytes(StandardCharsets.UTF_8));return true;}
             catch(IOException error){return false;}
         }
+        @JavascriptInterface public String voiceList(){return voiceOptions;}
+        @JavascriptInterface public void chooseVoice(String id){voiceName=id==null?"":id;}
         @JavascriptInterface public void speech(String value,float rate,int generation){
             runOnUiThread(()->speak(value,rate,generation));
         }
@@ -367,7 +380,7 @@ public final class ReaderActivity extends Activity {
                 if(view==null)return;
                 pageKeys=keys;
                 hideStatus=hide;
-                setCutout(!hide||expand);
+                setCutout(expand);
                 applyStatusBar();
             });
         }
@@ -420,6 +433,10 @@ public final class ReaderActivity extends Activity {
                     switch(op){
                         case "folderNext":r=folderNext(o).toString();break;
                         case "finishImport":r=finishImport(k,o);break;
+                        case "pdfText":
+                            if(!k.matches("[a-f0-9]{32}"))throw new IOException("无效书籍");
+                            if(Build.VERSION.SDK_INT<35)throw new IOException("PDF 文字提取需要 Android 15 或更新版本");
+                            r=pdfText(k,o.getInt("index"));break;
                         case "section":
                             if(!k.matches("[a-f0-9]{32}"))throw new IOException("无效书籍");
                             r=new BookIndex(new File(getFilesDir(),k+".body")).read(o.getLong("start"),o.getInt("length"));break;
@@ -543,7 +560,7 @@ public final class ReaderActivity extends Activity {
             if(in==null)throw new IOException("文件不可用");
             byte[] buffer=new byte[65536];int total=0,n;
             while((n=in.read(buffer))!=-1){
-                if((total+=n)>FILE_LIMIT)throw new IOException("请选择 150 MB 以内的文档");
+                if((total+=n)>FILE_LIMIT)throw new IOException("请选择 256 MB 以内的文档");
                 digest.update(buffer,0,n);
             }
         }
@@ -554,7 +571,7 @@ public final class ReaderActivity extends Activity {
     private static final String IMAGES=".*\\.(jpg|jpeg|png|webp|bmp|gif)";
     private static final String PACKS="epub|epubd|equb|zip|fbz|odt|ods|odp|ott|docx|docm|dotx|pptx|pptm|ppsx|xlsx|xlsm|cbz";
     private static final int TEXT_LIMIT=24000000;
-    private static final int FILE_LIMIT=150000000;
+    private static final int FILE_LIMIT=256000000;
 
     // No archive paths are ever used as local filenames.
     private List<String> images(java.util.zip.ZipFile zip) throws IOException {
@@ -594,6 +611,7 @@ public final class ReaderActivity extends Activity {
                 try{image(key,first);}catch(Exception ignored){return "";}
                 return key;
             }
+            if(o.optBoolean("inlineImages")&&!source.renameTo(new File(getFilesDir(),id+".pages")))throw new IOException("插图暂存失败");
             JSONArray covers=o.optJSONArray("covers");
             if(covers!=null)for(int i=0;i<Math.min(12,covers.length());i++){
                 java.util.zip.ZipEntry e=zip.getEntry(covers.getString(i));
@@ -632,7 +650,7 @@ public final class ReaderActivity extends Activity {
                 if(in==null)throw new IOException("文件不可用");
                 byte[] buf=new byte[65536];int len=0,n;
                 while((n=in.read(buf))!=-1){
-                    if((len+=n)>FILE_LIMIT)throw new IOException("请选择 150 MB 以内的文档");
+                    if((len+=n)>FILE_LIMIT)throw new IOException("请选择 256 MB 以内的文档");
                     out.write(buf,0,n);
                 }
             }
@@ -691,13 +709,27 @@ public final class ReaderActivity extends Activity {
             JSONArray toc=new JSONArray();
             for(int i=1;i<=count;i++)toc.put(new JSONObject().put("title","第 "+i+" 页"));
             keep=true;
-            return f.put("fixed",true).put("chapters",toc);
+            return f.put("pdf",ext.equals("pdf")).put("fixed",true).put("chapters",toc);
         }catch(Exception e){
             body.delete();new File(getFilesDir(),key+".import").delete();
             if(e instanceof SecurityException)throw new IOException("文档已加密或无权访问");
             throw e;
         }
         finally{if(!keep)file.delete();}
+    }
+    @android.annotation.TargetApi(35)
+    private String pdfText(String id,int index)throws Exception{
+        File file=new File(getFilesDir(),id+".pages");
+        try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY);
+            android.graphics.pdf.PdfRenderer pdf=new android.graphics.pdf.PdfRenderer(fd);
+            android.graphics.pdf.PdfRenderer.Page page=pdf.openPage(index)){
+            StringBuilder out=new StringBuilder();
+            for(android.graphics.pdf.content.PdfPageTextContent item:page.getTextContents()){
+                out.append(item.getText()).append('\n');
+                if(out.length()>100000)break;
+            }
+            return out.toString();
+        }
     }
     synchronized byte[] page(String[] parts)throws Exception{
         File file=new File(getFilesDir(),parts[1]+".pages");
