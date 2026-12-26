@@ -285,7 +285,7 @@ struct ReadingStats:View {
                         library.record(book,chapter:note.chapter,offset:note.start,progress:book.progress ?? 0)
                         library.open(book)
                     }
-                }
+                }.task {await library.restorePaperSizes()}
                 VStack(spacing:14) {
                     HStack {
                         Button { shift(-1) } label: { Image(systemName:"chevron.left").frame(width:32,height:38) }.accessibilityLabel("上一周")
@@ -558,7 +558,7 @@ private struct PaperStack:View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             if expanded {
-                Text("按最远进度估算，每面约 600 字，每张双面纸厚 0.1 毫米。分段书按字节估算，固定版面按页数计。跳章会影响结果，旧书重新打开后计入。")
+                Text("按最远进度估算，每面约 600 字，每张双面纸厚 0.1 毫米。分段书按字节估算，固定版面按页数计。跳章会影响结果，可读取本地目录的旧书自动补算。")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(used){b in
                     HStack{

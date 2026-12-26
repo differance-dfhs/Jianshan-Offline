@@ -51,7 +51,7 @@ function clearPen(){
 }
 function popup(key,title,html,extra=''){
  reader.classList.toggle('sheetOpen',!!current);
- clearPen();sheet.querySelector('.prefsNav')?.cleanup?.();sheet.onscroll=null;sheet.classList.remove('bookPage','readerPrefs','tocSheet','hasRail');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
+ clearPen();sheet.querySelector('.prefsNav')?.cleanup?.();sheet.onscroll=null;sheet.classList.remove('bookPage','readerPrefs','tocSheet','hasRail');$('toast').hidden=true;dialog=key;sheet.classList.toggle('shelfActions',key==='more');meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
 function closeSheet(){clearPen();sheet.querySelector('.prefsNav')?.cleanup?.();reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(false);meter()}

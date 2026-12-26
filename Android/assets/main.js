@@ -403,6 +403,7 @@ actions.remove=id=>{picked=new Set([id]);actions.hidePicked()};
 const dateID=d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
 function duration(ms){let min=Math.floor(ms/60000);return min>59?Math.floor(min/60)+' 小时 '+min%60+' 分钟':min?min+' 分钟':Math.floor(ms/1000)+' 秒'}
 function statistics(){
+ restorePaperSizes();
  const lastScroll=$('heatGrid')?.scrollLeft;
  let t=new Date();t.setHours(12,0,0,0);t.setDate(t.getDate()-(t.getDay()+6)%7+week*7);
  const all=Object.values(db.days),sum=d=>Object.values(d||{}).reduce((a,v)=>a+v.ms,0);
@@ -420,7 +421,35 @@ actions.day=d=>{dayFilter=dayFilter===d?'':d;statistics()};
 function readingDetail(){if(current)savedPage(current,true)}
 actions.bookDetails=readingDetail;
 
-function pageEstimate(b,chapters){
+let paperScan;
+async function restorePaperSizes(){
+ if(paperScan)return paperScan;
+ const todo=db.books.filter(b=>!(b.paperPages>0)&&(readFraction(b)>0||b.chapter>0));
+ if(!todo.length)return;
+ paperScan=(async()=>{
+  let changed=false;
+  for(const b of todo){
+   const key=linkFile(b,'toc.json');
+   try{
+    const toc=JSON.parse(await readLocal(key));
+    if(!toc?.length)continue;
+    if(!db.books.includes(b)||linkFile(b,'toc.json')!==key)continue;
+    pageEstimate(b,toc);
+    changed=true
+   }catch{}
+  }
+  if(changed){
+   persist();
+   const card=app.querySelector('.stackCard');
+   if(card)card.outerHTML=stackInfo();
+   if(dialog==='stack')actions.stack()
+  }
+ })().finally(()=>{paperScan=null});
+ return paperScan
+}
+function pageEstimate(b,chapters,sample=0){
+ if(!chapters.length)return;
+ b.peakRead=clamp(Math.max(b.progress||0,b.peakRead||0,(b.chapter||0)/chapters.length),0,1);
  if(b.fixed){b.paperPages=chapters.length;return}
  const chars=chapters.reduce((s,c)=>s+(c.text?.length||Math.round((Number(c.length)||0)/3)),0);
  if(chars)b.paperPages=Math.ceil(chars/600)
@@ -438,7 +467,7 @@ function stackInfo(){
 }
 actions.stack=()=>{
  const books=db.books.filter(b=>readFraction(b)>0&&b.paperPages>0).sort((a,b)=>readFraction(b)*b.paperPages-readFraction(a)*a.paperPages);
- popup('stack','阅读高度','<p class="sub">按最远进度估算，每面约 600 字，每张双面纸厚 0.1 毫米。分段文本按字节估算，图文固定页按页数计。跳章会影响估算，不含封面。未计量的旧书重新打开后计入。</p>'+books.map(b=>bookRow(b,'read:'+b.id,duration(Object.values(db.days).reduce((n,d)=>n+(d[b.id]?.ms||0),0))+' · '+inkFor(b).length+' 条批注 · 已读约 '+(b.paperPages*readFraction(b)*.05).toFixed(1)+' mm · 全书约 '+(b.paperPages*.05).toFixed(1)+' mm')).join(''))
+ popup('stack','阅读高度','<p class="sub">按最远进度估算，每面约 600 字，每张双面纸厚 0.1 毫米。分段文本按字节估算，图文固定页按页数计。跳章会影响估算，不含封面。可读取本地目录的旧书自动补算。</p>'+books.map(b=>bookRow(b,'read:'+b.id,duration(Object.values(db.days).reduce((n,d)=>n+(d[b.id]?.ms||0),0))+' · '+inkFor(b).length+' 条批注 · 已读约 '+(b.paperPages*readFraction(b)*.05).toFixed(1)+' mm · 全书约 '+(b.paperPages*.05).toFixed(1)+' mm')).join(''))
 }
 
 appTheme(); installFonts(); navigate(0)

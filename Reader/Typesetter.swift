@@ -643,20 +643,19 @@ private struct ReadingStrip:View {
             let center=x.map {min(geo.size.width-width/2,max(width/2,$0))} ?? ((CGFloat(selection)+0.5)*width)
             let focus=min(labels.count-1,max(0,Int(center/max(1,width))))
             ZStack(alignment:.leading) {
-                Ellipse().fill(RadialGradient(colors:[blue.opacity(x==nil ? 0.13:0.25),.clear],center:.center,startRadius:0,endRadius:width*0.55))
-                    .frame(width:width*1.15,height:35).blur(radius:4)
-                    .offset(x:center-width*0.575).allowsHitTesting(false)
                 HStack(spacing:0){
                     ForEach(labels.indices,id:\.self){i in
                         Button {select(i)} label:{
                             VStack(spacing:4){
                                 if i==0 {
-                                    Text("Aa").font(.system(size:20,weight:i==focus ? .medium:.regular))
+                                    Text("Aa").font(.system(size:20,weight:i==focus ? .semibold:.regular))
                                 } else {
                                     Image(systemName:"sun.max")
-                                        .font(.system(size:21,weight:i==focus ? .medium:.regular))
+                                        .font(.system(size:21,weight:i==focus ? .semibold:.regular))
                                 }
-                            }.foregroundStyle(i==focus ? blue:Color.secondary)
+                            }.foregroundStyle(i==focus ? Color.primary:Color.secondary)
+                                .scaleEffect(i==focus ? 1.13:1)
+                                .animation(reduce ? nil:.spring(response:0.25,dampingFraction:0.72),value:focus)
                                 .frame(width:width,height:geo.size.height).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(labels[i]).accessibilityAddTraits(i==selection ? .isSelected:[])
                     }
@@ -703,7 +702,8 @@ private struct PaperControl:View {
     let surface:Color
     @GestureState private var moving=false
     private var sizeControl:Bool { title=="字号" }
-    private var showsNumber:Bool { sizeControl || title=="灰度" }
+    var numeric=false
+    private var showsNumber:Bool { numeric || sizeControl || title=="灰度" }
     private func nudge(_ amount:Double){
         value=min(range.upperBound,max(range.lowerBound,value+amount*step))
     }
@@ -732,7 +732,7 @@ private struct PaperControl:View {
                         .overlay {
                             Text(showsNumber || moving ? value.formatted():title)
                                 .font(.system(size:showsNumber ? 14:12,weight:.medium).monospacedDigit())
-                                .foregroundStyle(moving ? Color.blue:Color.primary)
+                                .foregroundStyle(Color.primary)
                         }.frame(width:36,height:36)
                         .scaleEffect(moving ? 1.08:1)
                         .offset(x:width*fraction)
@@ -824,34 +824,63 @@ struct PageInfo:RawRepresentable,Equatable {
 private struct PageInfoOptions:View {
     @Binding var info:PageInfo
     let fixed:Bool
-    let tint:Color
+    let surface:Color
     var body:some View {
-        VStack(spacing:3) {
+        VStack(spacing:4) {
             ForEach(PageInfo.Field.allCases,id:\.self){field in
-                HStack(spacing:4) {
-                    Text(field.name).font(.system(size:14))
-                    Spacer(minLength:0)
-                    HStack(spacing:0) {
-                        ForEach(PageInfo.Place.allCases.filter{$0 != .opening || field == .chapter},id:\.self){place in
-                            let selected=info[field]==place
-                            Button {
-                                info[field]=place
-                            } label:{
-                                Text(place.name).font(.system(size:13,weight:selected ? .medium:.regular))
-                                    .foregroundStyle(selected ? tint:Color.secondary)
-                                    .frame(width:place == .opening ? 54:46,height:31)
-                                    .background(selected ? tint.opacity(0.13):.clear,in:Capsule())
-                                    .frame(height:44).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityLabel(field.name+"，"+place.name)
-                                .accessibilityAddTraits(selected ? .isSelected:[])
-                        }
-                    }
+                HStack(spacing:5) {
+                    Text(field.name).font(.system(size:14)).lineLimit(1).minimumScaleFactor(0.84)
+                        .frame(width:72,alignment:.leading)
+                    PagePositionRail(field:field,info:$info,surface:surface)
                 }
             }
             Text(fixed ? "页码按原文件计算。" : "页码和总页数按当前章节计算，随排版调整。")
                 .font(.system(size:12)).foregroundStyle(.secondary)
                 .frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
         }
+    }
+}
+
+private struct PagePositionRail:View {
+    let field:PageInfo.Field
+    @Binding var info:PageInfo
+    let surface:Color
+    @GestureState private var hovering:Int?
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body:some View {
+        let choices=PageInfo.Place.allCases.filter{field == .chapter || $0 != .opening}
+        let focus=hovering ?? info[field].rawValue
+        GeometryReader { geo in
+            let unit=max(1,geo.size.width/CGFloat(choices.count))
+            ZStack(alignment:.leading) {
+                Capsule().fill(Color.primary.opacity(0.055)).frame(height:36)
+                Capsule().fill(surface).overlay(Capsule().fill(.white.opacity(0.13)))
+                    .shadow(color:.black.opacity(0.12),radius:5,y:2)
+                    .frame(width:unit,height:36).offset(x:CGFloat(focus)*unit)
+                HStack(spacing:0) {
+                    ForEach(choices,id:\.self){place in
+                        let on=place.rawValue==focus
+                        Button {info[field]=place} label:{
+                            Text(place.name).font(.system(size:13,weight:on ? .medium:.regular))
+                                .foregroundStyle(Color.primary.opacity(on ? 1:0.60))
+                                .lineLimit(1).minimumScaleFactor(0.78)
+                                .frame(width:unit,height:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(field.name+"，"+place.name)
+                            .accessibilityAddTraits(info[field]==place ? .isSelected:[])
+                    }
+                }
+            }.animation(reduce ? nil:.easeOut(duration:0.15),value:focus)
+            .highPriorityGesture(DragGesture(minimumDistance:8)
+                .updating($hovering){g,state,_ in
+                    if abs(g.translation.width)>abs(g.translation.height) {
+                        state=min(choices.count-1,max(0,Int(g.location.x/unit)))
+                    }
+                }.onEnded {g in
+                    if abs(g.translation.width)>abs(g.translation.height) {
+                        info[field]=choices[min(choices.count-1,max(0,Int(g.location.x/unit)))]
+                    }
+                })
+        }.frame(height:44)
     }
 }
 
@@ -878,7 +907,6 @@ struct ReadingOptions:View {
     @Binding var style:Typography
     let fixed:Bool
     @State private var detail:Detail?
-    @State private var fine=2
     private var blue:Color { Color(hex:scheme == .dark ? 0x88beff:0x256ec4) }
     private enum Detail:String { case type="精细排版",screen="文字与屏幕",image="自定义背景",interval="自动翻页",pageInfo="页眉与页脚" }
     private var accent:Color { scheme == .dark ? Color(hex:0xf4f4f6):Color(hex:0x1b2025) }
@@ -893,7 +921,7 @@ struct ReadingOptions:View {
     @GestureState private var pull:CGFloat=0
     private var compactHeight:CGFloat {
         switch detail {
-        case .type:return 372
+        case .type:return 558
         case .screen:return fixed ? 237:324
         case .interval:return 226
         case .image:return 350
@@ -1049,7 +1077,7 @@ struct ReadingOptions:View {
         case .interval:
             row("秒/页",$autoDelay,5...120,5)
             start.frame(maxWidth:.infinity).padding(.vertical)
-        case .pageInfo: PageInfoOptions(info:$info,fixed:fixed,tint:blue)
+        case .pageInfo: PageInfoOptions(info:$info,fixed:fixed,surface:sheetPaper)
         case .type: fineTuning
         case .image: BackgroundControls(style:style,wallpaper:wallpaper).padding(.top,18)
         case .screen:
@@ -1223,83 +1251,27 @@ struct ReadingOptions:View {
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected:[])
     }
     private var fineTuning:some View {
-        VStack(spacing:10) {
+        VStack(spacing:4) {
             HStack(spacing:10) {
                 ForEach(0..<3,id:\.self){i in layoutChoice(i)}
             }
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:4),spacing:10){
-                ForEach(0..<8,id:\.self){i in
-                    Button { fine=i } label:{
-                        Text(["字号","字重","行距","段距","字距","边距","缩进","页底"][i])
-                            .font(.system(size:14)).frame(maxWidth:.infinity,minHeight:44)
-                            .foregroundStyle(fine==i ? Color.blue:Color.primary)
-                            .background(fine==i ? Color.blue.opacity(0.09):Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
-                    }.buttonStyle(.plain).accessibilityAddTraits(fine==i ? .isSelected:[])
-                }
-            }.padding(.top,8)
-            switch fine {
-            case 0:row("字号",$style.size,12...56,1)
-            case 1:row("字重",Binding(get:{style.weight ?? 0},set:{style.weight=$0}),0...5,1)
-            case 2:row("行距",$style.spacing,2...18,1)
-            case 3:row("段距",Binding(get:{style.paragraphGap ?? 13},set:{style.paragraphGap=$0}),0...36,1)
-            case 4:row("字距",$style.kern,0...4,0.5)
-            case 5:row("边距",$style.margin,14...42,2)
-            case 6:row("缩进",Binding(get:{style.indent ?? 2},set:{style.indent=$0}),0...4,0.5)
-            default:row("页底",Binding(get:{style.footer ?? 36},set:{style.footer=$0}),24...98,2)
-            }
+            row("字号",$style.size,12...56,1)
+            row("字重",Binding(get:{style.weight ?? 0},set:{style.weight=$0}),0...5,1)
+            row("行距",$style.spacing,2...18,1)
+            row("段距",Binding(get:{style.paragraphGap ?? 13},set:{style.paragraphGap=$0}),0...36,1)
+            row("字距",$style.kern,0...4,0.5)
+            row("边距",$style.margin,14...42,2)
+            row("缩进",Binding(get:{style.indent ?? 2},set:{style.indent=$0}),0...4,0.5)
+            row("页底",Binding(get:{style.footer ?? 36},set:{style.footer=$0}),24...98,2)
             resetButton
         }
     }
     func row(_ title:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ step:Double)->some View {
-        let isSize=title=="字号"
-        let diameter:CGFloat=isSize ? 32:22
-        return HStack(spacing:5) {
-            if !isSize {
-                HStack(spacing:7) {
-                    Text(title)
-                    Text(value.wrappedValue.formatted()).font(.system(size:13).monospacedDigit()).foregroundStyle(.secondary)
-                }.fixedSize().frame(minWidth:62,alignment:.leading)
-            }
-            stepButton(title,"minus",value,range,-step)
-            GeometryReader { g in
-                let travel=max(1,g.size.width-diameter)
-                let fraction=max(0,min(1,(value.wrappedValue-range.lowerBound)/(range.upperBound-range.lowerBound)))
-                ZStack(alignment:.leading) {
-                    Capsule().fill(.secondary.opacity(0.15)).frame(height:3)
-                    Capsule().fill(blue).frame(width:diameter/2+travel*fraction,height:3)
-                    Circle().fill(.white).frame(width:diameter,height:diameter)
-                        .shadow(color:.black.opacity(0.16),radius:4,y:1)
-                        .overlay {
-                            if isSize {
-                                Text(value.wrappedValue.formatted()).font(.system(size:13,weight:.medium).monospacedDigit()).foregroundStyle(.black)
-                            }
-                        }.offset(x:travel*fraction)
-                }.frame(height:44).contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance:0).onChanged { event in
-                    let f=max(0,min(1,(event.location.x-diameter/2)/travel))
-                    let next=range.lowerBound+(Double(f)*(range.upperBound-range.lowerBound)/step).rounded()*step
-                    if value.wrappedValue != next { value.wrappedValue=next }
-                })
-            }.frame(height:44).accessibilityElement().accessibilityLabel(title)
-                .accessibilityValue(value.wrappedValue.formatted())
-                .accessibilityAdjustableAction { direction in
-                    value.wrappedValue=min(range.upperBound,max(range.lowerBound,value.wrappedValue+(direction == .increment ? step:-step)))
-                }
-            stepButton(title,"plus",value,range,step)
-        }.frame(minHeight:46)
-    }
-    func stepButton(_ title:String,_ symbol:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ delta:Double)->some View {
-        let next=min(range.upperBound,max(range.lowerBound,value.wrappedValue+delta))
-        return Button { value.wrappedValue=next } label:{
-            Group {
-                if title=="字号" {
-                    Text("A").font(.system(size:delta>0 ? 23:15))
-                } else {
-                    Image(systemName:symbol).font(.system(size:14,weight:.medium))
-                }
-            }
-                .frame(width:44,height:44).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(next==value.wrappedValue).accessibilityLabel((delta>0 ? "增大":"减小")+title)
+        let ends=["字号":["A","A"],"字重":["细","粗"],"行距":["紧","松"],"段距":["紧","松"],"字距":["紧","松"],"边距":["小","大"],"缩进":["少","多"],"页底":["小","大"]]
+        return HStack(spacing:8) {
+            Text(title).font(.system(size:14)).frame(width:45,alignment:.leading)
+            PaperControl(title:title,value:value,range:range,step:step,ends:ends[title] ?? ["−","+"],surface:sheetPaper,numeric:true)
+        }
     }
 }
 

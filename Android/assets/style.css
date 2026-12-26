@@ -29,7 +29,7 @@ body.onShelf:before{content:"";position:fixed;inset:0;z-index:-1;background-colo
 @media(max-height:680px){.collapsed{touch-action:pan-up}}
 #recent{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 0 14px;overflow:visible}
 #recent.withAwards{--railReserve:484px}
-.rail{--width:clamp(76px,min(54vw,calc((100vh - var(--statusTop,0px) - var(--gestureBottom,0px) - var(--railReserve,432px)) / 1.44)),250px);position:relative;overflow:hidden;margin:0 calc(-1 * var(--pad));height:calc(var(--width) * 1.44 + 62px);perspective:780px;touch-action:none}
+.rail{isolation:isolate;z-index:0;--width:clamp(76px,min(54vw,calc((100vh - var(--statusTop,0px) - var(--gestureBottom,0px) - var(--railReserve,432px)) / 1.44)),250px);position:relative;overflow:hidden;margin:0 calc(-1 * var(--pad));height:calc(var(--width) * 1.44 + 62px);perspective:780px;touch-action:none}
 .volume{position:absolute;left:50%;top:50%;width:var(--width);transform:translate3d(calc(-50% + var(--dx,0px)),-50%,0);z-index:2}
 .volume .cover{border-radius:4px 9px 9px 4px;box-shadow:0 16px 25px -8px #13293d42,0 2px 5px #11223327}
 .volume{will-change:transform,opacity}
@@ -867,8 +867,40 @@ body.reading.night #sheet.readerPrefs .paperPalette>button{background:#ffffff18}
 #reader #folio i,#readerHead i{flex:1}
 #reader #folio .cut,#readerHead .cut{min-width:0}
 #reader #folio span:not(.cut),#readerHead span:not(.cut){flex:none}
-.pageInfoRow{display:flex;align-items:center;justify-content:space-between;min-height:48px;font-size:14px}
-.pageInfoRow div{display:flex;background:#80889018;border-radius:22px;padding:3px}
-#sheet.readerPrefs .pageInfoRow button{height:34px;min-width:0;width:clamp(42px,12vw,58px);padding:0;font-size:13px;color:inherit}
-#sheet.readerPrefs .pageInfoRow .chosen{background:#fff;color:#2067b8;box-shadow:0 2px 7px #1232;border-radius:20px}
-.night #sheet.readerPrefs .pageInfoRow .chosen{background:#434951;color:#9ecfff}
+
+/* Both reading bars share one edge-to-edge paper surface. */
+body.reading #reader #menu{padding:8px 0 0}
+body.reading #reader #menu>.navbar{padding-inline:14px}
+body.reading #reader #menu .controls{width:100%;max-width:none;padding:0 max(20px,calc(50% - 300px));background:var(--menuPaper);border-radius:25px 25px 0 0;box-shadow:0 -4px 24px #0000000a;backdrop-filter:none}
+body.reading #reader #menu .tools{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:54px;gap:0;padding:0 0 6px}
+body.reading #reader #menu .tools button,body.reading #sheet.readerPrefs .prefsNav.strip button{display:grid;place-items:center;font-size:20px;width:100%;height:48px;margin:0;padding:0;color:var(--inkNav);opacity:.62;transition:transform .19s,color .18s,opacity .18s}
+body.reading{--inkNav:#141518}
+body.reading.night{--inkNav:#f2f3f5}
+body.reading #reader #menu .tools button svg{width:23px;height:23px;stroke-width:1.6}
+body.reading #sheet.readerPrefs .prefsNav .lightPool{display:none}
+body.reading #sheet.readerPrefs .prefsNav.strip button:is(.active,.tracking),
+body.reading #reader #menu .tools button:is(:active,.playing){opacity:1;transform:scale(1.12);font-weight:600}
+body.reading #sheet.readerPrefs .prefsNav.strip:has(.tracking) .active:not(.tracking){opacity:.62;transform:none;font-weight:400}
+body.reading #sheet.readerPrefs .prefsNav.strip button:is(.active,.tracking) svg,body.reading #reader #menu .tools button:active svg{stroke-width:2.05}
+body.reading #sheet.readerPrefs .prefsNav:not(.strip){display:grid;grid-template-columns:44px 1fr 44px;text-align:center;font-size:15px;font-weight:500}
+body.reading #sheet.readerPrefs .prefsNav:not(.strip) .icon{width:44px;height:44px;padding:0;justify-content:start}
+body.reading #sheet.readerPrefs .prefsNav:not(.strip) .done{justify-content:end}
+body.reading #sheet.readerPrefs .sticky:has(.prefsNav:not(.strip)){background:var(--leaf);z-index:4}
+body.reading #sheet.readerPrefs .fineRails{display:grid;gap:4px;padding:0;margin:2px 0}
+.fineRow,.pageInfoRow{display:grid;grid-template-columns:46px minmax(0,1fr);align-items:center;gap:7px;font-size:14px;min-height:44px}
+body.reading #sheet.readerPrefs .fineRow .paperControl button{flex:0 0 40px;padding:0;font-size:13px}
+body.reading #sheet.readerPrefs .fineRow .paperControl output{font-size:14px;font-variant-numeric:tabular-nums}
+body.reading #sheet.readerPrefs .paperGrid input:is(:active,:focus-visible)+output{color:var(--inkNav)}
+.pageInfoRow{grid-template-columns:5.2em minmax(0,1fr);min-height:48px}
+.placeRail{display:grid;grid-template-columns:repeat(var(--parts),minmax(0,1fr));position:relative;isolation:isolate;touch-action:pan-y;background:#1723360e;border-radius:22px}
+.night .placeRail{background:#ffffff12}
+.placeRail:before{content:"";position:absolute;inset:0 auto 0 0;width:calc(100% / var(--parts));border-radius:22px;background:linear-gradient(#ffffff24,#ffffff20),var(--leaf);box-shadow:0 3px 12px #141c2c1e;transform:translateX(calc(var(--slot) * 100%));transition:transform .2s cubic-bezier(.2,.7,.2,1);pointer-events:none;z-index:-1}
+body.reading #sheet.readerPrefs .placeRail button{display:grid;place-items:center;width:100%;min-width:0;height:36px;padding:0;margin:0;font-size:clamp(12px,3.5vw,14px);white-space:nowrap;background:transparent;border:0;box-shadow:none;color:var(--inkNav);opacity:.6}
+body.reading #sheet.readerPrefs .placeRail button[aria-pressed=true]{opacity:1;font-weight:550}
+body.reading #sheet.readerPrefs .pageInfoRow~.fixedHint{font-size:12px;margin:6px 0;height:auto}
+@media(max-width:340px){.pageInfoRow{font-size:13px;gap:4px}}
+@media(prefers-reduced-motion:reduce){.placeRail:before,#reader #menu .tools button{transition:none!important}}
+/* Opaque action sheet, isolated from the moving cover layer. */
+body.onShelf #overlay:has(.shelfActions){isolation:isolate;background:#10151f45}
+body.onShelf #overlay #sheet.shelfActions,body.onShelf #overlay #sheet.shelfActions .sticky{background:#fff;backdrop-filter:none;box-shadow:none}
+body.onShelf.night #overlay #sheet.shelfActions,body.onShelf.night #overlay #sheet.shelfActions .sticky{background:#1b1d21}

@@ -80,6 +80,11 @@ enum Disk {
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         try JSONEncoder().encode(value).write(to:folder.appendingPathComponent(name),options:.atomic)
     }
+    static func cachedPaperSize(_ book:Book) async -> (Int,Int)? {
+        let url = folder.appendingPathComponent(book.dataID)
+        guard let toc=try? await RecentDirectory.shared.read(url), !toc.isEmpty else{return nil}
+        return (Book.paperEstimate(toc,fixed:book.fixed==true),toc.count)
+    }
     static func load(_ book:Book) async throws -> [Chapter] {
         let url = folder.appendingPathComponent(book.dataID)
         let result = try await RecentDirectory.shared.read(url)
@@ -188,6 +193,23 @@ enum Disk {
             recording=false
         }
         current = state.books[idx]
+    }
+    func restorePaperSizes() async {
+        var found=[String:(Int,Int)]()
+        for book in state.books where (book.paperPages ?? 0)<=0 && (max(book.progress ?? 0,book.peakRead ?? 0)>0 || book.chapter>0) {
+            if Task.isCancelled{return}
+            if let result=await Disk.cachedPaperSize(book){found[book.dataID]=result}
+        }
+        guard !found.isEmpty else{return}
+        var books=state.books
+        for i in books.indices where (books[i].paperPages ?? 0)<=0 {
+            if let (size,total)=found[books[i].dataID] {
+                let fraction=min(1,Double(books[i].chapter)/Double(total))
+                books[i].peakRead=max(books[i].peakRead ?? 0,books[i].progress ?? 0,fraction)
+                books[i].paperPages=size
+            }
+        }
+        state.books=books
     }
     func record(_ book:Book, chapter:Int, offset:Int, progress:Double) {
         guard let idx = state.books.firstIndex(where:{$0.id == book.id && $0.dataID==book.dataID}) else {

@@ -63,6 +63,7 @@ function appearance(){
  reader.style.setProperty('--indent',pref.indent+'em');
  document.body.classList.toggle('night',dark);
  reader.classList.toggle("pinned",!!pref.pinned);reader.style.backgroundColor=bg;reader.style.color=dark?color:'rgb('+Array(3).fill(pref.gray).join(',')+')';reader.style.setProperty('--edge',pref.edge+'px');
+ reader.style.setProperty('--menuPaper',bg);
  const alpha=1-pref.opacity/100,mix=bg+Math.round(alpha*255).toString(16).padStart(2,'0');
  reader.style.backgroundImage=pref.wall&&pref.picture?'linear-gradient('+mix+','+mix+'),url(data/'+pref.picture+')':'none';
  if(dark&&pref.oled)reader.style.backgroundImage='none';
@@ -80,7 +81,7 @@ function showMenu(flag){
  menu.hidden=!flag;running.hidden=readerHead.hidden=folio.hidden=flag;meter();if(!flag){menu.innerHTML='';return}
  menu.innerHTML=`${navbar()}
  <div class="controls"><div class="glass"><div class="sub cut">${esc(list[index]?.title||'正在载入')}</div><div class="flex">${btn('jump:'+(index-1),current.fixed?'上一页':'上一章')}<input id="seek" aria-label="章节页码" type="range" min="0" max="${current.fixed?list.length-1:Math.max(count-1,1)}" value="${current.fixed?index:page}" ${count===1&&!current.fixed?'disabled':''}>${btn('jump:'+(index+1),current.fixed?'下一页':'下一章')}</div></div>
- <div class="glass tools">${btn('toc',ic('contents')+'目录')}${current.fixed&&current.pdf===false?'':btn('listen',ic('listen')+(speaking?'朗读中':'朗读'))}${btn('settings',ic('font')+'设置')}${btn('night',ic(pref.theme===4?'sun':'moon')+(pref.theme===4?'日间':'夜间'))}</div></div>`;
+ <div class="glass tools">${btn('toc',ic('contents'),'','目录')}${current.fixed&&current.pdf===false?'':btn('listen',ic('listen'),'','朗读')}${btn('settings',ic('font'),'','设置')}${btn('night',ic(pref.theme===4?'sun':'moon'),'',pref.theme===4?'日间':'夜间')}</div></div>`;
  if(speaking||pausedSpeech){
   menu.querySelector('.controls').firstElementChild.outerHTML=deck();
   menu.querySelector('[data-a="listen"]')?.remove();
@@ -736,12 +737,12 @@ actions.preset=i=>{
  Object.assign(pref,{size,spacing,paragraphGap,edge,indent:2,track:.5,bottom:36});persist();appearance();flow(current.offset);settings()
 };
 // Use a single focused control on each page of the preferences sheet.
-let prefDetail='', fineKey='spacing';
+let prefDetail='';
 const typeSettings=[['size','字号',12,56,1],['weight','字重',0,5,1],['spacing','行距',0,22,1],['paragraphGap','段距',0,36,1],['track','字距',0,4,.5],['edge','边距',12,40,2],['indent','缩进',0,4,.5],['bottom','页底',24,98,2]];
 const detailNames={pageInfo:'页眉与页脚',fine:'精细排版',interval:'自动翻页',screen:'文字与屏幕',image:'自定义背景'};
 const prefLink=(action,name,value='')=>btn(action,name+'<span class="cut">'+esc(value)+'</span>'+ic('next'),'prefLink');
 actions.prefPage=k=>{prefDetail=k||'';settings()};
-actions.fine=k=>{fineKey=k;prefDetail='fine';settings()};
+
 const presetLabel=i=>'<svg aria-hidden="true" viewBox="0 0 32 26" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="'+[1.25,1.55,2.3][i]+'">'+[5,4,3].map((n,j)=>i===j?Array.from({length:n},(_,a)=>'<path d="M3 '+(4+18*a/(n-1))+'h'+(a===n-1?15:26)+'"/>').join(''):'').join('')+'</svg>';
 function paperControl([k,t,min,max,step],left,right){
  return '<div class="adjust paperControl" data-field="'+k+'">'+btn('nudge:'+k+':-1',left,'','减小'+t)+
@@ -754,25 +755,52 @@ function layoutChoices(){
  }).join('')+'</div>'
 }
 function pageInfoOptions(){
- const places=['隐藏','页眉','页脚','章首'];
- return ['当前章标题','页码','总页码','全书进度','时间','电量'].map((field,i)=>
-  '<div class="pageInfoRow"><span>'+field+'</span><div>'+places.slice(0,i?3:4).map((place,n)=>
-   btn('pageInfo:'+i+':'+n,place,+pageInfo()[i]===n?'chosen':'',field+'，'+place)).join('')+'</div></div>'
- ).join('')+'<p class="fixedHint">'+(current.fixed?'页码和总页码使用原文件页数。':'页码与总页码按当前章节计算，全书进度独立显示。')+'</p>'
+ const places=['隐藏','页眉','页脚','仅章首'];
+ return ['当前章标题','页码','总页数','全书进度','时间','电量'].map((field,i)=>
+  '<div class="pageInfoRow"><span>'+field+'</span><div class="placeRail" role="group" aria-label="'+field+'" style="--parts:'+(i?3:4)+';--slot:'+pageInfo()[i]+'">'+places.slice(0,i?3:4).map((place,n)=>
+   '<button type="button" data-a="pageInfo:'+i+':'+n+'" aria-pressed="'+(+pageInfo()[i]===n)+'" aria-label="'+field+'，'+place+'">'+place+'</button>').join('')+'</div></div>'
+ ).join('')+'<p class="fixedHint">'+(current.fixed?'页码按原文件计算。':'页码和总页数按当前章节计算，随排版调整。')+'</p>'
+}
+function bindPlaceRail(rail){
+ const buttons=[...rail.children];
+ let start;
+ function preview(n){
+  rail.style.setProperty('--slot',n);
+  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',n===j))
+ }
+ const at=x=>clamp(Math.floor((x-rail.getBoundingClientRect().left)*buttons.length/rail.clientWidth),0,buttons.length-1);
+ rail.onpointerdown=e=>{if(e.isPrimary)start=e.clientX};
+ rail.onpointermove=e=>{
+  if(!e.isPrimary||start==null)return;
+  if(!rail.hasPointerCapture(e.pointerId)&&Math.abs(e.clientX-start)>6)rail.setPointerCapture(e.pointerId);
+  if(rail.hasPointerCapture(e.pointerId))preview(at(e.clientX))
+ };
+ rail.onpointercancel=()=>{start=null;preview(+pageInfo()[+buttons[0].dataset.a.split(':')[1]])};
+ rail.onpointerup=e=>{
+  if(!e.isPrimary||start==null)return;
+  start=null;
+  if(rail.hasPointerCapture(e.pointerId))buttons[at(e.clientX)].click()
+ }
 }
 actions.pageInfo=(key,value)=>{
  const prev=pageInfo(),i=+key;
  if(prev[i]===value)return;
  const anchor=current.offset;
  pref.pageInfo=prev.slice(0,i)+value+prev.slice(i+1);
- persist();appearance();footer();settings();
+ const rail=sheet.querySelectorAll('.placeRail')[i];
+ rail.style.setProperty('--slot',value);
+ [...rail.children].forEach((b,j)=>b.setAttribute('aria-pressed',j===+value));
+ persist();appearance();footer();
  if(prev.includes('1')!==pref.pageInfo.includes('1'))flow(anchor)
 };
 function prefsContent(){
  const reset=btn('askReset','恢复默认设置','prefReset');
  switch(prefDetail){
  case 'fine':
-  return layoutChoices()+'<div class="typeKeys">'+typeSettings.map(([k,t])=>btn('fine:'+k,t,k===fineKey?'active':'')).join('')+'</div>'+optionsRange(typeSettings.find(([k])=>k===fineKey))+reset;
+  return layoutChoices()+'<div class="paperGrid fineRails">'+typeSettings.map((spec,i)=>{
+   const ends=['AA','细粗','紧松','紧松','紧松','小大','少多','小大'][i];
+   return '<div class="fineRow"><span>'+spec[1]+'</span>'+paperControl(spec,...ends)+'</div>'
+  }).join('')+'</div>'+reset;
  case 'interval':
   return optionsRange(['autoSeconds','秒/页',5,120,5])+btn('autoRead',autoPage?'暂停自动翻页':'开始自动翻页','prefStart');
  case 'pageInfo':return pageInfoOptions();
@@ -886,6 +914,7 @@ function settings(fromTab=optionTab){
    lens.animate([{transform:'translateX('+nav.querySelectorAll('[data-a^="panel:"]')[fromTab===2?1:0].offsetLeft+'px)'},{transform:'translateX('+active.offsetLeft+'px)'}],{duration:270,easing:'cubic-bezier(.22,.8,.28,1)'})
   }
  }
+ sheet.querySelectorAll('.placeRail').forEach(bindPlaceRail);
  sheet.querySelectorAll('input[type=range]').forEach(trackTint);
  const strip=sheet.querySelector('.papers');
  if(strip){

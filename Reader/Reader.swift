@@ -533,12 +533,14 @@ struct Reader:View {
             }.padding(.horizontal,18).padding(.vertical,14)
             }
             HStack(spacing:0) {
-                if !narrator.busy && (!fixed || (chapters.indices.contains(index) && chapters[index].text=="pdf")) {tool("朗读","headphones") {syncScroll();readAloud();if !narrator.busy && !fixed {controls=false;panel = .listen}}}
                 tool("目录",icon:ContentsGlyph()) { controls=false;panel = .toc }.accessibilityIdentifier("reader.toc")
+                if !narrator.busy && (!fixed || (chapters.indices.contains(index) && chapters[index].text=="pdf")) {tool("朗读","headphones") {syncScroll();readAloud();if !narrator.busy && !fixed {controls=false;panel = .listen}}}
                 tool("设置","slider.horizontal.3") { controls = false; panel = .settings }
                 tool(style.paper == .night ? "日间":"夜间",style.paper == .night ? "sun.max":"moon") { night() }
             }.padding(.horizontal,8)
-        }.tint(.blue).frame(maxWidth:510).crystal(RoundedRectangle(cornerRadius:30)).padding(.horizontal,16).padding(.bottom,10)
+        }.tint(.primary).frame(maxWidth:640).frame(maxWidth:.infinity)
+            .background(RoundedRectangle(cornerRadius:25,style:.continuous).fill(style.paper.background).padding(.bottom,-40))
+            .environment(\.colorScheme,style.paper == .night ? .dark:.light)
         .simultaneousGesture(DragGesture(minimumDistance:25).onEnded { g in
             if abs(g.translation.height)>abs(g.translation.width) {
                 if g.translation.height < -44 { controls=false;panel = .settings }
@@ -551,9 +553,16 @@ struct Reader:View {
     }
     private func tool<Icon:View>(_ title:String,icon:Icon,_ action:@escaping ()->Void)->some View {
         Button(action:action) {
-            VStack(spacing:6) { icon.frame(height:25);Text(title).font(.caption) }
-                .frame(maxWidth:.infinity,minHeight:68).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            icon.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+        }.buttonStyle(ReadingIconPress()).accessibilityLabel(title)
+    }
+    private struct ReadingIconPress:ButtonStyle {
+        @Environment(\.accessibilityReduceMotion) private var reduce
+        func makeBody(configuration c:Configuration)->some View {
+            c.label.foregroundStyle(Color.primary.opacity(c.isPressed ? 1:0.74))
+                .scaleEffect(c.isPressed && !reduce ? 1.14:1)
+                .animation(reduce ? nil:.spring(response:0.22,dampingFraction:0.75),value:c.isPressed)
+        }
     }
     private var pageMark:PageMark? {
         if fixed { return marks.first { $0.chapter==index } }
@@ -715,7 +724,7 @@ struct Reader:View {
                 let result=try await Disk.load(book)
                 try Task.checkCancellation()
                 chapters=result
-                if let i=library.state.books.firstIndex(where:{$0.dataID==book.dataID}),library.state.books[i].paperPages==nil {
+                if let i=library.state.books.firstIndex(where:{$0.dataID==book.dataID}),(library.state.books[i].paperPages ?? 0)<=0 {
                     library.state.books[i].paperPages=Book.paperEstimate(result,fixed:fixed)
                 }
             }

@@ -186,13 +186,13 @@ console.log('Testing packaged assets in',out);
  await p.touchscreen.tap(182,338);await tap('settings');
  console.log('PASS gesture isolation, sliders, modes, tab swipes and direct contents');
  await tap("prefPage:fine");
- await tap("fine:weight");await tap("nudge:weight:1");assert.equal(await p.evaluate(()=>pref.weight),1);
+ await tap("nudge:weight:1");assert.equal(await p.evaluate(()=>pref.weight),1);
  await p.locator('[data-opt="weight"]').fill("5");
  assert(await p.evaluate(()=>parseFloat(getComputedStyle(pages.querySelector('p')).webkitTextStrokeWidth)>0&&JSON.parse(localStorage.library).prefs.weight===5));
- await p.locator('[data-opt="weight"]').fill("0");await tap("fine:size");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
+ await p.locator('[data-opt="weight"]').fill("0");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
  await p.locator('[data-opt="size"]').fill("27");assert.equal(await p.evaluate(()=>pref.size),27);await p.locator('[data-opt="size"]').fill("19");await wait(250);
  const oldLeading=await p.evaluate(()=>getComputedStyle(pages).lineHeight);
- await tap("fine:paragraphGap");await tap('nudge:paragraphGap:1');await wait(120);
+ await tap('nudge:paragraphGap:1');await wait(120);
  assert.equal(await p.evaluate(()=>getComputedStyle(pages.querySelector('p')).marginBottom),'10px');
  await p.locator('[data-opt="paragraphGap"]').fill('28');await wait(180);
  assert(await p.evaluate(line=>getComputedStyle(pages.querySelector('p')).marginBottom==='28px'&&getComputedStyle(pages).lineHeight===line&&JSON.parse(localStorage.library).prefs.paragraphGap===28,oldLeading));
@@ -413,6 +413,11 @@ console.log('Testing packaged assets in',out);
  console.log(method,data);results.push(data)
  }
  assert(results.every(([w,n,bad])=>w===240&&n>0&&!bad),'paragraph edges at maximum indent');
+ await p.evaluate(()=>{exitBook();navigate(0)});
+ await tap('more');
+ assert(await p.evaluate(()=>getComputedStyle(document.querySelector('.rail')).isolation==='isolate'
+   &&getComputedStyle(sheet).backgroundColor!=='rgba(0, 0, 0, 0)'));
+ await tap('dismiss');
  assert.equal(errors.length,0);console.log("PASS local migration and fixed page restore");
  }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
