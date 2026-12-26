@@ -1,6 +1,7 @@
 'use strict';
 const $=q=>document.getElementById(q),app=$('app'),dock=$('dock'),overlay=$('overlay'),sheet=$('sheet'),reader=$('reader'),menu=$('menu');
 const paths={
+ contents:'M6.5 2.5h11q3 0 3 3v13q0 3-3 3h-11q-3 0-3-3v-13q0-3 3-3ZM13 2.5v7l2.25-1.6 2.25 1.6v-7M7 8h2.6M7 12.5h9.6M7 16.7h6.7',
  trophy:'M6 3h12v5a6 6 0 0 1-12 0zM6 5H3v2a5 5 0 0 0 5 5M18 5h3v2a5 5 0 0 1-5 5M12 14v5M8 21h8',
  edit:'M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3',
  listen:'M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v8H5q-2 0-2-2zM21 13h-4v8h2q2 0 2-2z',
@@ -18,13 +19,13 @@ const paths={
  mark:'M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4z',moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12z',
  sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1 1m14 14 1 1M4 20l1-1M19 5l1-1',
  font:'M2 19L8 5l6 14M4 14h8m3 0q6-4 6 1v4m0-3q-7 0-5 3 2 1 5-1',
- check:'M4 12l5 5L20 6',more:'M5 12h.1M12 12h.1M19 12h.1',download:'M12 3v12M7 10l5 5 5-5M4 16v5h16v-5',
+ check:'M4 12l5 5L20 6',download:'M12 3v12M7 10l5 5 5-5M4 16v5h16v-5',
  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2',image:'M3 4h18v16H3zM4 16l6-6 5 5 2-2 4 4M16 8h.2',
  folder:'M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20',
  file:'M6 2h8l5 5v15H6zM14 2v6h5M9 12h7m-7 4h5',link:'M9 15l6-6M8 10l-3 3a4 4 0 0 0 6 6l3-3m2-2 3-3a4 4 0 0 0-6-6l-3 3',
  swap:'M3 8h17l-4-4M21 16H4l4 4',bin:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'
 };
-const ic=n=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${n==='more'?3.5:1.75}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[n]}"/></svg>`;
+const ic=n=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${n==='more'?3.5:1.75}" stroke-linecap="round" stroke-linejoin="round">${n==='more'?'<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>':'<path d="'+paths[n]+'"/>'}</svg>`;
 const esc=t=>String(t??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const btn=(a,label,cls='',title='')=>`<button type="button" data-a="${esc(a)}" class="${cls}" ${title?'aria-label="'+esc(title)+'"':''}>${label}</button>`;
 const ico=(a,n,t,cls='')=>btn(a,ic(n),'icon '+cls,t);
@@ -45,13 +46,16 @@ async function file(path){let r=await fetch(path,{cache:'no-store'});if(!r.ok)th
 const save=(key,value)=>host('write',{key,value}), readLocal=key=>file('data/'+key).catch(()=>null);
 function toast(t){if(!t||t==='cancel')return;clearTimeout(toastTimer);$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,2500)}
 function handle(e){toast(e.message||String(e));console.warn(e.message)}
+function clearPen(){
+ overlay.classList.remove('marking');sheet.classList.remove('penFloat');overlay.querySelector('#penRange')?.remove()
+}
 function popup(key,title,html,extra=''){
  reader.classList.toggle('sheetOpen',!!current);
- sheet.classList.remove('bookPage','readerPrefs','tocSheet');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
+ clearPen();sheet.querySelector('.prefsNav')?.cleanup?.();sheet.onscroll=null;sheet.classList.remove('bookPage','readerPrefs','tocSheet','hasRail');$('toast').hidden=true;dialog=key;meter();sheet.innerHTML=`<div class="sticky"><div class="flex space"><h2>${title}</h2>${ico('dismiss','close','关闭','secondary')}</div>${extra}</div>${html}`;
  sheet.scrollTop=0;overlay.hidden=false;document.body.style.overflow='hidden'
 }
-function closeSheet(){reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(false);meter()}
-function backPress(){if(importing)return true;if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(0);return true}return false}
+function closeSheet(){clearPen();sheet.querySelector('.prefsNav')?.cleanup?.();reader.classList.remove('sheetOpen');dialog='';overlay.hidden=true;sheet.innerHTML='';if(!current)document.body.style.overflow='';else if(!menu.hidden&&ready)showMenu(false);meter()}
+function backPress(){if(importing)return true;if(dialog==='settings'&&prefDetail){actions.prefPage();return true}if(dialog){closeSheet();return true}if(current){if(!menu.hidden)showMenu(false);else exitBook();return true}if(tab!==0){navigate(0);return true}return false}
 actions.dismiss=closeSheet;
 overlay.addEventListener('click',e=>{if(e.target===overlay)closeSheet()});
 document.addEventListener('click',async e=>{
@@ -61,7 +65,7 @@ document.addEventListener('click',async e=>{
   handle(ex)
  }
 });
-const defaults={indent:2,bottom:34,autoSeconds:30,oled:false,gray:38,simplify:false,upright:false,font:0,weight:0,size:19,spacing:10,paragraphGap:10,track:.5,edge:22,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
+const defaults={pageInfo:'322022',indent:2,bottom:34,autoSeconds:30,oled:false,gray:39,simplify:false,upright:false,font:0,weight:0,size:19,spacing:8,paragraphGap:9,track:.5,edge:22,theme:0,opacity:24,wall:false,pinned:false,hideStatus:false,extendCutout:true,volume:false,bothNext:false,turnStyle:"smooth"};
 const snapshot=ReaderHost.largeLibrary?.();
 let largeLibrary=!!snapshot;
 const db=JSON.parse(snapshot||localStorage.getItem('library')||'null')||{books:[],marks:{},days:{},prefs:{...defaults},list:false};

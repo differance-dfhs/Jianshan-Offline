@@ -64,7 +64,7 @@ struct Reader:View {
     @AppStorage("reader.turnStyle") private var turnStyle=TurnStyle.smooth
     @AppStorage("readHint") private var hasRead = false
     private enum Panel:String,Identifiable {
-        case toc, settings, details,listen
+        case toc, settings, details,listen,notebook
         var id:String { rawValue }
     }
     init(book:Book,showingMenu:Bool=false,night:Bool?=nil) {
@@ -84,6 +84,57 @@ struct Reader:View {
         _style = State(initialValue:saved)
     }
     private var title:String { chapters.indices.contains(index) ? chapters[index].title : book.title }
+
+    @State private var activeInk:ReadingInk?
+    @State private var inkAnchor:CGRect?
+    private func closeInk(){activeInk=nil;painted=[];inkAnchor=nil}
+    @State private var choosing=false
+    @State private var painted:[CGRect]=[]
+    private var thisCopy:Book { library.state.books.first(where:{$0.dataID==book.dataID}) ?? library.current ?? book }
+    private func changeInk(_ note:ReadingInk,_ remove:Bool) {
+        var next=(thisCopy.annotations ?? []).filter{$0.id != note.id}
+        if !remove {next.insert(note,at:0)}
+        if let i=library.state.books.firstIndex(where:{$0.dataID==book.dataID}){library.state.books[i].annotations=next}
+        else if library.current?.dataID==book.dataID {library.current?.annotations=next}
+        closeInk();panel=nil;retry+=1
+    }
+    @State private var printedOrigin=CGPoint.zero
+    private func inkHit(_ raw:CGPoint)->(Int,Int,Int,CGFloat)? {
+        let point=CGPoint(x:raw.x-printedOrigin.x,y:raw.y-printedOrigin.y)
+        #if os(iOS)
+        if rolling {return scrollHandle.view?.inkHit(point)}
+        #endif
+        guard let x=pages?.character(page,point:point) else{return nil}
+        return (index,page,x,0)
+    }
+    private func select(_ drag:DragGesture.Value,finish:Bool) {
+        guard !fixed,ready,!controls,panel==nil,
+              let a=inkHit(drag.startLocation),let b=inkHit(drag.location),a.0==b.0,
+              let layout=leaves[a.0]?.layout else{return}
+        let body=layout.content.string as NSString
+        let raw=NSRange(location:min(a.2,b.2),length:abs(b.2-a.2)+1)
+        guard raw.length<=2000,NSMaxRange(raw)<=body.length else{return}
+        let range=body.rangeOfComposedCharacterSequences(for:raw)
+        let quote=body.substring(with:range)
+        guard !quote.clean.isEmpty else{return}
+        painted=layout.fragments(a.1,range).map{CGRect(x:$0.minX,y:a.3+layout.rect.boundingBox.height-$0.maxY,width:$0.width,height:$0.height)}
+        if finish {
+            let local=painted.reduce(CGRect.null){$0.union($1)}
+            inkAnchor=local.isNull ? CGRect(origin:drag.location,size:.zero):local.offsetBy(dx:printedOrigin.x,dy:printedOrigin.y)
+            activeInk=thisCopy.editionInk.first(where:{$0.chapter==a.0 && range.length<=2 && NSLocationInRange(range.location,$0.range)}) ??
+                ReadingInk(edition:book.dataID,chapter:a.0,title:chapters[a.0].title,start:range.location,quote:quote)
+            automatic=false
+        }
+    }
+    private var inkGesture:some Gesture {
+        LongPressGesture(minimumDuration:0.38,maximumDistance:10).sequenced(before:DragGesture(minimumDistance:0,coordinateSpace:.global))
+            .onChanged { value in
+                if case .second(true,let d)=value {choosing=true;if let d {select(d,finish:false)}}
+            }.onEnded {value in
+                if case .second(true,let d?)=value {select(d,finish:true)}
+                if activeInk==nil {painted=[]};choosing=false;drag=0
+            }
+    }
     private var canAdvance:Bool {automatic && !controls && panel==nil && scenePhase == .active && ready && error==nil}
     private func autoTurn() async {
         while canAdvance && !Task.isCancelled {
@@ -101,7 +152,7 @@ struct Reader:View {
         .id(turnStyle == .cover ? "\(index)-\(page)" : "page")
         .transition(.asymmetric(insertion:.identity,removal:.move(edge:forward ? .leading:.trailing)))
     }
-    var body:some View {
+    private var contents:some View {
         ZStack {
             readingSurface
             // Never mount the full-page gesture surface behind interactive controls.
@@ -119,11 +170,21 @@ struct Reader:View {
                 VStack { navigation;Spacer() }.zIndex(1)
             }
             menuLayer.zIndex(2)
-        }.foregroundStyle(style.paper.ink).buttonStyle(.plain).tint(.accentInk)
+        }.simultaneousGesture(inkGesture,including:!fixed && ready && !controls && panel==nil && activeInk==nil ? .all:.subviews)
+        .overlay {
+            if let activeInk {
+                InkEditor(note:activeInk,existing:thisCopy.editionInk.contains(where:{$0.id==activeInk.id}),
+                    anchor:inkAnchor,save:changeInk,cancel:closeInk).id(activeInk.id)
+            }
+        }
+        .foregroundStyle(style.paper.ink).buttonStyle(.plain).tint(.accentInk)
         #if os(iOS)
         .statusBarHidden(hideStatus)
-        .modifier(VolumePaging(enabled:volume && !narrator.busy && scenePhase == .active && !controls && panel==nil && ready && error==nil,turn:turn))
+        .modifier(VolumePaging(enabled:volume && activeInk==nil && !narrator.busy && scenePhase == .active && !controls && panel==nil && ready && error==nil,turn:turn))
         #endif
+    }
+    var body:some View {
+        contents
         .modifier(ReadingMeter(book:book,visible:ready && !controls && panel == nil && error == nil,event:index*100000+page))
         .preferredColorScheme(style.paper == .night ? .dark:.light)
         .readerChange(of:scenePhase) { _,phase in if phase != .active { syncScroll();library.flushPosition() } }
@@ -152,8 +213,38 @@ struct Reader:View {
             }.opacity(0)
         }
         #endif
-        .sheet(item:$panel) { panel in
-            switch panel {
+        #if os(iOS)
+        .allowsHitTesting(panel != .settings)
+        .accessibilityHidden(panel == .settings)
+        .overlay(alignment:.bottom) {
+            if panel == .settings {
+                Color.black.opacity(0.16).ignoresSafeArea()
+                    .onTapGesture { panel=nil }.accessibilityHidden(true)
+                    .transition(.opacity)
+                ReadingOptions(automatic:$automatic,wallpaper:wallpaper,style:$style,fixed:fixed,close:{panel=nil},showContents:{panel = .toc})
+                    .transition(reduceMotion ? .opacity:.move(edge:.bottom))
+            }
+        }
+        .animation(reduceMotion ? nil:.easeOut(duration:0.21),value:panel == .settings)
+        .sheet(item:presentedPanel) { destination in panelContent(destination) }
+        #else
+        .sheet(item:$panel) { destination in panelContent(destination) }
+        #endif
+    }
+    #if os(iOS)
+    // Settings live over the printed page. Only the other destinations use a system sheet.
+    private var presentedPanel:Binding<Panel?> {
+        Binding(get:{panel == .settings ? nil:panel},set:{value in
+            if panel != .settings {panel=value}
+        })
+    }
+    #endif
+    @ViewBuilder private func panelContent(_ destination:Panel)->some View {
+            switch destination {
+            case .notebook:
+                InkBrowser(books:[thisCopy],choose:{ _,n in
+                    jump(n.chapter,offset:n.start);panel=nil;controls=false
+                },edit:{n in controls=false;panel=nil;inkAnchor=nil;activeInk=n})
             case .details:
                 BookDetails(original:book)
             case .listen:
@@ -161,19 +252,19 @@ struct Reader:View {
                     .onAppear { if !narrator.busy {readAloud()} }
                     .presentationDetents([.height(458),.large]).presentationDragIndicator(.visible)
             case .settings:
-                ReadingOptions(automatic:$automatic,wallpaper:wallpaper,style:$style)
-                    .presentationDetents([.height(528),.large]).presentationDragIndicator(.visible)
-                    #if os(macOS)
+                #if os(iOS)
+                EmptyView()
+                #else
+                ReadingOptions(automatic:$automatic,wallpaper:wallpaper,style:$style,fixed:fixed,showContents:{panel = .toc})
                     .frame(width:375,height:540)
                     #endif
             case .toc:
-                ReaderContents(book:book,chapters:chapters,current:index,marks:marks,close:{ self.panel=nil },choose:{ n,offset in
+                ReaderContents(book:thisCopy,notebook:{self.panel = .notebook},chapters:chapters,current:index,marks:marks,close:{ self.panel=nil },choose:{ n,offset in
                     jump(n,offset:offset)
                     self.panel=nil
                     controls=false
                 },remove:removeMark)
             }
-        }
     }
     private var verticalBook:Bool {style.upright==true && !fixed}
     private var verticalTitle:some View {
@@ -188,9 +279,44 @@ struct Reader:View {
                 .accessibilityLabel(book.title+"，"+title)
         }
     }
+    @AppStorage("reader.pageInfo") private var info=PageInfo()
+    private var readingFraction:Double {
+        guard !chapters.isEmpty else{return 0}
+        let total=max(1,pages?.ranges.count ?? 1)
+        let within=fixed || page+1>=total ? 1:Double(page)/Double(total)
+        return min(1,max(0,(Double(index)+within)/Double(chapters.count)))
+    }
+    private func pageBand(_ place:PageInfo.Place)->some View {
+        let current=fixed ? index+1:page+1
+        let total=fixed ? chapters.count:(pages?.ranges.count ?? 0)
+        let showPage=info[.page]==place
+        let showTotal=info[.total]==place
+        return HStack(spacing:7) {
+            if info[.chapter]==place {
+                Text(title).truncationMode(.middle).layoutPriority(-1)
+            }
+            if info[.time]==place {
+                TimelineView(.periodic(from:Date(),by:15)) { tick in Text(tick.date,style:.time) }
+            }
+            #if os(iOS)
+            if info[.battery]==place {ReaderBattery()}
+            #endif
+            Spacer(minLength:0)
+            if info[.progress]==place {Text(String(format:"%.1f%%",readingFraction*100))}
+            if total>0 && (showPage || showTotal) {
+                Text(showPage && showTotal ? "\(current) / \(total) 页":showPage ? "第 \(current) 页":"共 \(total) 页")
+            }
+        }
+        .font(.system(size:11).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.74)
+        .foregroundStyle(style.paper.ink.opacity(0.55)).padding(.horizontal,fixed ? 14:0)
+        .opacity(ready && !controls ? 1:0).allowsHitTesting(false)
+    }
     private var paperView:some View {
             VStack(spacing:0) {
-                Color.clear.frame(height:pinned && !verticalBook ? 68:10)
+                if pinned && !verticalBook { Color.clear.frame(height:68) }
+                if info.has(.top) {
+                    pageBand(.top).frame(height:32)
+                } else if !pinned || verticalBook {Color.clear.frame(height:10)}
                 GeometryReader { proxy in
                     let key = PageLayout(size:proxy.size,style:style,index:index,version:retry,scroll:rolling)
                     ZStack {
@@ -229,16 +355,22 @@ struct Reader:View {
                             sliding(pages,proxy.size)
                         } else { ProgressView() }
                     }.frame(width:proxy.size.width,height:proxy.size.height).clipped()
+                    .readerChange(of:proxy.frame(in:.global).origin,initial:true){_,p in printedOrigin=p}
+                    .overlay {
+                        ZStack(alignment:.topLeading) {
+                            Color.clear
+                            ForEach(painted.indices,id:\.self){i in
+                                let rect=painted[i]
+                                Rectangle().fill(Color.blue.opacity(0.25)).frame(width:rect.width,height:rect.height)
+                                    .offset(x:rect.minX,y:rect.minY)
+                            }
+                        }.allowsHitTesting(false)
+                    }
                     .task(id:key) { await load(key) }
                 }
-                HStack {
-                    Text(Date(),style:.time)
-                    #if os(iOS)
-                    ReaderBattery()
-                    #endif
-                    Spacer()
-                    if fixed { Text("\(index+1) / \(chapters.count) 页") } else if let pages { Text("\(page+1) / \(pages.ranges.count) 页") }
-                }.font(.system(size:11).monospacedDigit()).foregroundStyle(style.paper.ink.opacity(0.48)).frame(height:style.footer ?? 37)
+                if info.has(.bottom) {
+                    pageBand(.bottom).frame(height:style.footer ?? 37)
+                } else { Color.clear.frame(height:max(8,(style.footer ?? 37)-24)) }
             }.padding(.trailing,verticalBook && pinned ? 48:0)
             .overlay(alignment:.trailing) {
                 if verticalBook && !controls && ready {
@@ -248,18 +380,18 @@ struct Reader:View {
                             Button { record();panel = .details } label:{verticalTitle.frame(width:44).contentShape(Rectangle())}
                             bookmarkButton
                         }.frame(width:44).padding(.vertical,10)
-                    } else if page==0 {
+                    } else if page==0 && info[.chapter] == .opening {
                         verticalTitle.frame(width:20).padding(.bottom,37).allowsHitTesting(false)
                     }
                 }
             }.overlay(alignment:.top) {
-                if !verticalBook && !rolling && !fixed && !pinned && !controls && page==0 && ready {
+                if info[.chapter] == .opening && !verticalBook && !rolling && !fixed && !pinned && !controls && page==0 && ready {
                     HStack {
                         Text("《"+book.title+"》").lineLimit(1)
                         Text("·")
                         Text(title).lineLimit(1).truncationMode(.middle)
                     }.font(.system(size:12)).foregroundStyle(style.paper.ink.opacity(0.48))
-                        .frame(height:42).allowsHitTesting(false)
+                        .frame(height:42).padding(.top,info.has(.top) ? 24:0).allowsHitTesting(false)
                 }
             }.padding(.horizontal,fixed ? 0:style.margin).frame(maxWidth:fixed ? .infinity:720)
     }
@@ -284,6 +416,7 @@ struct Reader:View {
                             else { turn(bothNext || p.x >= g.size.width*0.40 ? 1:-1) }
                         }
                         .gesture(DragGesture(minimumDistance:10).onChanged { v in
+                            guard !choosing else{return}
                             let d = v.translation
                             let vertical=turnStyle == .vertical
                             if (abs(d.height)>abs(d.width)) == vertical {
@@ -295,6 +428,7 @@ struct Reader:View {
                                 lift=0
                             }
                         }.onEnded { v in
+                            guard !choosing && panel==nil && activeInk==nil else{return}
                             let d=v.translation
                             hasRead=true
                             if d.height>0 && d.height>abs(d.width)*1.65 {
@@ -349,8 +483,40 @@ struct Reader:View {
     func note(_ text:String)->some View {
         VStack { Spacer(); Text(text).font(.system(size:13)).foregroundStyle(.white).padding(12).background(.black.opacity(0.76),in:Capsule()).padding(.bottom,55) }.allowsHitTesting(false)
     }
+
+    private var quickPlayer:some View {
+        VStack(spacing:9) {
+            HStack(spacing:12) {
+                Cover(book:book).frame(width:33,height:48)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(title).font(.system(size:16,weight:.semibold)).lineLimit(1)
+                    Label(narrator.paused ? "已暂停":narrator.status,systemImage:"waveform")
+                        .font(.caption).foregroundStyle(Color.blue).lineLimit(1)
+                }
+                Spacer()
+                Button {narrator.stop()} label:{ Image(systemName:"xmark").frame(width:42,height:42) }.accessibilityLabel("结束朗读")
+            }
+            HStack {
+                Button(narrator.speed.formatted()+"×"){narrator.cycleSpeed()}.frame(minWidth:43,minHeight:44)
+                Spacer()
+                Button {narrator.skip(-1)} label:{Image(systemName:"backward.end.fill").frame(width:40,height:44)}.accessibilityLabel("上一句")
+                Spacer()
+                Button {narrator.togglePause()} label:{
+                    Image(systemName:narrator.paused ? "play.fill":"pause.fill").font(.title3)
+                        .frame(width:48,height:48).foregroundStyle(.white)
+                        .background(LinearGradient(colors:[Color(hex:0x7fbaff),Color(hex:0x2e76de)],startPoint:.topLeading,endPoint:.bottomTrailing),in:Circle())
+                        .shadow(color:.blue.opacity(0.23),radius:7,y:4)
+                }.accessibilityLabel(narrator.paused ? "继续朗读":"暂停朗读")
+                Spacer()
+                Button {narrator.skip(1)} label:{Image(systemName:"forward.end.fill").frame(width:40,height:44)}.accessibilityLabel("下一句")
+                Spacer()
+                Button {controls=false;panel = .listen} label:{ Image(systemName:"slider.horizontal.3").frame(width:43,height:44) }.accessibilityLabel("音色与定时")
+            }
+        }.padding(.horizontal,17).padding(.vertical,14)
+    }
     private var toolbar:some View {
-        VStack(spacing:12) {
+        VStack(spacing:0) {
+            if narrator.busy {quickPlayer} else {
             VStack(spacing:8) {
             Text(title).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing:14) {
@@ -364,14 +530,15 @@ struct Reader:View {
                 }
                 Button(fixed ? "下一页":"下一章") { jump(index+1) }.disabled(index+1>=chapters.count)
             }.font(.system(size:14))
-            }.padding(.horizontal,18).padding(.vertical,14).crystal(RoundedRectangle(cornerRadius:26)).lens("position",in:glass)
+            }.padding(.horizontal,18).padding(.vertical,14)
+            }
             HStack(spacing:0) {
-                if !fixed || (chapters.indices.contains(index) && chapters[index].text=="pdf") {tool(narrator.active ? "朗读中":"朗读","headphones") {syncScroll();controls=false;panel = .listen}}
-                tool("目录","list.bullet") { controls=false;panel = .toc }.accessibilityIdentifier("reader.toc")
+                if !narrator.busy && (!fixed || (chapters.indices.contains(index) && chapters[index].text=="pdf")) {tool("朗读","headphones") {syncScroll();readAloud();if !narrator.busy && !fixed {controls=false;panel = .listen}}}
+                tool("目录",icon:ContentsGlyph()) { controls=false;panel = .toc }.accessibilityIdentifier("reader.toc")
                 tool("设置","slider.horizontal.3") { controls = false; panel = .settings }
                 tool(style.paper == .night ? "日间":"夜间",style.paper == .night ? "sun.max":"moon") { night() }
-            }.crystal(Capsule()).lens("actions",in:glass)
-        }.glassGroup().padding(.horizontal,18).padding(.bottom,10)
+            }.padding(.horizontal,8)
+        }.tint(.blue).frame(maxWidth:510).crystal(RoundedRectangle(cornerRadius:30)).padding(.horizontal,16).padding(.bottom,10)
         .simultaneousGesture(DragGesture(minimumDistance:25).onEnded { g in
             if abs(g.translation.height)>abs(g.translation.width) {
                 if g.translation.height < -44 { controls=false;panel = .settings }
@@ -380,8 +547,11 @@ struct Reader:View {
         })
     }
     func tool(_ title:String,_ symbol:String,_ action:@escaping ()->Void)->some View {
+        tool(title,icon:Image(systemName:symbol).font(.system(size:21)),action)
+    }
+    private func tool<Icon:View>(_ title:String,icon:Icon,_ action:@escaping ()->Void)->some View {
         Button(action:action) {
-            VStack(spacing:6) { Image(systemName:symbol).font(.system(size:21)).frame(height:25);Text(title).font(.caption) }
+            VStack(spacing:6) { icon.frame(height:25);Text(title).font(.caption) }
                 .frame(maxWidth:.infinity,minHeight:68).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -423,8 +593,9 @@ struct Reader:View {
             narrator.status="正在提取本页文字…"
             Task {
                 let text=await Task.detached { PDFDocument(url:url)?.page(at:target)?.string ?? "" }.value
-                guard index==target,panel == .listen else{return}
+                guard index==target,(panel == .listen || controls) else{return}
                 narrator.start(text)
+                if !narrator.busy {hint=narrator.status}
             }
             return
         }
@@ -485,6 +656,7 @@ struct Reader:View {
         #endif
     }
     func turn(_ delta:Int) {
+        guard activeInk==nil else{return}
         forward=delta>0
         #if os(iOS)
         if rolling {scrollHandle.view?.advance(delta,animated:!reduceMotion);return}
@@ -509,14 +681,13 @@ struct Reader:View {
             library.record(book,chapter:index,offset:0,progress:Double(index+1)/Double(chapters.count))
             return
         }
-        guard let pages, !chapters.isEmpty else { return }
-        let within = page+1 == pages.ranges.count ? 1:Double(page)/Double(pages.ranges.count)
-        library.record(book,chapter:index,offset:anchor,progress:(Double(index)+within)/Double(chapters.count))
+        guard pages != nil, !chapters.isEmpty else { return }
+        library.record(book,chapter:index,offset:anchor,progress:readingFraction)
     }
     // The worker is the only owner until it hands the completed layout to the main actor.
     private struct PreparedText: @unchecked Sendable { let value:Typesetter }
     private func prepare(_ n:Int,_ key:PageLayout) async throws -> PreparedLeaf {
-        let target=book,item=chapters[n]
+        let target=book,item=chapters[n],notes=thisCopy.editionInk.filter{$0.chapter==n}
         if fixed {
             let rendering=Task.detached { try LocalFile.render(target,item,n) }
             let image=try await rendering.value
@@ -528,7 +699,7 @@ struct Reader:View {
         // Resolve the user font registry on the UI thread before creating immutable frames.
         let faces=Typesetter.families(key.style.font)
         let task=Task.detached(priority:n==key.index ? .userInitiated:.utility) {
-            PreparedText(value:Typesetter(title:item.title,body:text,bounds:key.size,style:key.style,faces:faces,scroll:key.scroll,pictures:LocalFile.pictures(target,text)))
+            PreparedText(value:Typesetter(title:item.title,body:text,bounds:key.size,style:key.style,faces:faces,scroll:key.scroll,pictures:LocalFile.pictures(target,text),notes:notes))
         }
         let layout=await withTaskCancellationHandler(operation:{await task.value.value},onCancel:{task.cancel()})
         try Task.checkCancellation()
@@ -544,9 +715,12 @@ struct Reader:View {
                 let result=try await Disk.load(book)
                 try Task.checkCancellation()
                 chapters=result
+                if let i=library.state.books.firstIndex(where:{$0.dataID==book.dataID}),library.state.books[i].paperPages==nil {
+                    library.state.books[i].paperPages=Book.paperEstimate(result,fixed:fixed)
+                }
             }
             guard chapters.indices.contains(pos) else {throw Issue("原章节已不存在，请选择目录")}
-            let rebuild=layoutKey?.size != key.size || layoutKey?.style != key.style || layoutKey?.scroll != key.scroll
+            let rebuild=layoutKey?.version != key.version || layoutKey?.size != key.size || layoutKey?.style != key.style || layoutKey?.scroll != key.scroll
             if rebuild || leaves[pos]==nil {
                 if rebuild && ready {try await Task.sleep(for:.milliseconds(55))}
                 let value=try await prepare(pos,key)
@@ -628,6 +802,7 @@ private struct ReaderBattery:View {
 
 struct ReaderContents:View {
     let book:Book
+    let notebook:()->Void
     let chapters:[Chapter]
     let current:Int
     let marks:[PageMark]
@@ -658,6 +833,7 @@ struct ReaderContents:View {
             HStack(spacing:26) {
                 tab(false,"目录",chapters.count)
                 tab(true,"书签",marks.count)
+                Button("批注 "+String(book.editionInk.count),action:notebook).font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
             }.padding(.horizontal,25)
             Divider().opacity(0.54)
@@ -696,25 +872,6 @@ struct ReaderContents:View {
             } else {
                 let marked=Set(marks.compactMap{$0.position(in:chapters,book:book)})
                 ScrollViewReader { proxy in
-                    if chapters.count>1 {
-                        let n=min(chapters.count-1,max(0,seeking ?? current))
-                        VStack(spacing:2) {
-                            HStack {
-                                Text(chapters[n].title).font(.subheadline.weight(.medium)).lineLimit(1)
-                                Spacer()
-                                Text("\(n+1) / \(chapters.count)").monospacedDigit().font(.caption).foregroundStyle(.secondary)
-                            }
-                            Slider(value:Binding(get:{Double(n)},set:{ value in
-                                let dest=Int(value.rounded())
-                                seeking=dest
-                                if !scrubbing { proxy.scrollTo(dest,anchor:.center) }
-                            }),in:0...Double(chapters.count-1),step:1) { active in
-                                scrubbing=active
-                                if !active { proxy.scrollTo(seeking ?? current,anchor:.center) }
-                            }.accessibilityLabel("快速定位章节").tint(ink)
-                        }.padding(.horizontal,16).padding(.vertical,10).crystal(RoundedRectangle(cornerRadius:20))
-                            .padding(.horizontal,16).padding(.vertical,9)
-                    }
                     ScrollView {
                         LazyVStack(spacing:2) {
                             ForEach(chapters.indices,id:\.self) { n in
@@ -736,7 +893,40 @@ struct ReaderContents:View {
                                 }.id(n)
                             }
                         }.padding(.horizontal,12).padding(.vertical,12)
-                    }.onAppear { proxy.scrollTo(seeking ?? current,anchor:.center) }
+                    }
+                    .padding(.trailing,chapters.count>1 ? 24:0)
+                    .overlay(alignment:.trailing) {
+                        if chapters.count>1 {
+                            let n=min(chapters.count-1,max(0,seeking ?? current))
+                            GeometryReader { g in
+                                let travel=max(1,g.size.height-38)
+                                ZStack(alignment:.top) {
+                                    Capsule().fill(.secondary.opacity(0.16)).frame(width:2)
+                                    Capsule().fill(.secondary.opacity(0.72)).frame(width:5,height:38)
+                                        .offset(y:travel*CGFloat(n)/CGFloat(chapters.count-1))
+                                }.frame(maxWidth:.infinity).contentShape(Rectangle())
+                                .gesture(DragGesture(minimumDistance:0).onChanged{v in
+                                    let ratio=max(0,min(1,(v.location.y-19)/travel))
+                                    let to=Int((ratio*CGFloat(chapters.count-1)).rounded())
+                                    scrubbing=true
+                                    if seeking != to { seeking=to;proxy.scrollTo(to,anchor:.center) }
+                                }.onEnded{_ in scrubbing=false})
+                                .accessibilityLabel("快速定位章节")
+                                .accessibilityValue("\(n+1) / \(chapters.count)")
+                                .accessibilityAdjustableAction{d in
+                                    let to=max(0,min(chapters.count-1,n+(d == .increment ? 1:-1)))
+                                    seeking=to;proxy.scrollTo(to,anchor:.center)
+                                }
+                            }.frame(width:36).padding(.vertical,16)
+                        }
+                    }
+                    .overlay {
+                        if scrubbing,let n=seeking {
+                            Text("\(n+1) / \(chapters.count)   "+chapters[n].title).lineLimit(1)
+                                .font(.subheadline).padding().crystal(Capsule()).padding(.horizontal,30).allowsHitTesting(false)
+                        }
+                    }
+                    .onAppear { proxy.scrollTo(seeking ?? current,anchor:.center) }
                 }
             }
         }.background(alignment:.top) {
@@ -972,6 +1162,13 @@ private struct ContinuousPaper:UIViewRepresentable {
             }
             model?.tapped(CGPoint(x:point.x/max(1,bounds.width),y:(point.y-contentOffset.y)/max(1,bounds.height)))
         }
+        func inkHit(_ p:CGPoint)->(Int,Int,Int,CGFloat)? {
+            let point=CGPoint(x:p.x,y:p.y+contentOffset.y)
+            guard let row=rows.first(where:{$0.frame.contains(point)}),
+                  let layout=model?.leaves[row.chapter]?.layout,
+                  let offset=layout.character(row.number,point:CGPoint(x:p.x,y:point.y-row.frame.minY)) else{return nil}
+            return (row.chapter,row.number,offset,row.frame.minY-contentOffset.y)
+        }
         func advance(_ d:Int,animated:Bool) {
             let target=contentOffset.y+CGFloat(d)*max(1,bounds.height-45)
             setContentOffset(CGPoint(x:0,y:max(0,min(target,contentSize.height-bounds.height))),animated:animated)
@@ -1121,7 +1318,43 @@ private struct ContinuousPaper:UIViewRepresentable {
         }
     }
     override init(){super.init();engine.delegate=self}
-    func start(_ text:String){
+
+    @Published var paused=false
+    private var original=""
+    private var origin=0
+    private var spokenAt=0
+    func togglePause(){
+        guard busy else{return}
+        if paused {
+            if engine.continueSpeaking(){paused=false;status="正在朗读"}
+        } else if engine.pauseSpeaking(at:.immediate){paused=true}
+    }
+    func cycleSpeed(){
+        let options=[0.8,1.0,1.25,1.5]
+        speed=options[((options.firstIndex(of:speed) ?? 1)+1)%options.count]
+        if busy {skip(0)}
+    }
+    func skip(_ delta:Int){
+        let text=original as NSString
+        guard text.length>0 else{return}
+        let at=min(spokenAt,text.length-1)
+        var found=NSNotFound,prev=0
+        text.enumerateSubstrings(in:NSRange(location:0,length:text.length),options:.bySentences){_,range,_,stop in
+            if NSMaxRange(range)>at {
+                found=delta<0 ? prev:(delta>0 ? NSMaxRange(range):range.location)
+                stop.pointee=true
+            }
+            prev=range.location
+        }
+        if found==NSNotFound || found>=text.length{stop();return}
+        start(original,from:found)
+    }
+    nonisolated func speechSynthesizer(_ synthesizer:AVSpeechSynthesizer,willSpeakRangeOfSpeechString range:NSRange,utterance:AVSpeechUtterance) {
+        Task { @MainActor in if self.current===utterance {self.spokenAt=self.origin+range.location} }
+    }
+    func start(_ full:String,from offset:Int=0){
+        original=full;origin=offset;spokenAt=offset
+        let text=(full as NSString).substring(from:offset)
         let remaining=minutes
         stop()
         if remaining>0 {schedule(remaining)}
@@ -1155,7 +1388,7 @@ private struct ContinuousPaper:UIViewRepresentable {
     func stop(){
         schedule(0)
         guard busy || current != nil else{return}
-        current=nil;active=false;busy=false;status="从本页开始 · 读至本章末尾"
+        current=nil;active=false;paused=false;busy=false;status="从本页开始 · 读至本章末尾"
         engine.stopSpeaking(at:.immediate)
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
@@ -1188,7 +1421,7 @@ private struct NarrationPanel:View {
         VStack(spacing:18) {
             Image(systemName:player.active ? "waveform":"headphones").font(.system(size:32,weight:.light))
             VStack(spacing:6) {
-                Text(title).font(.headline).lineLimit(1)
+                Text(title).font(.system(size:16,weight:.semibold)).lineLimit(1)
                 Text(player.status).font(.footnote).foregroundStyle(.secondary)
             }
             Picker("定时停止",selection:Binding(get:{player.minutes},set:{player.schedule($0)})){
@@ -1200,7 +1433,7 @@ private struct NarrationPanel:View {
             }.pickerStyle(.menu)
             HStack(spacing:8) {
                 ForEach([0.8,1.0,1.25,1.5],id:\.self) { rate in
-                    Button {player.speed=rate;if player.busy {start()}} label:{
+                    Button {player.speed=rate;if player.busy {player.skip(0)}} label:{
                         Text(rate.formatted()+"×").font(.subheadline.monospacedDigit())
                             .frame(maxWidth:.infinity,minHeight:40).background(.primary.opacity(player.speed==rate ? 0.12:0),in:Capsule())
                     }
@@ -1220,5 +1453,155 @@ private struct NarrationPanel:View {
     static var resolve:(String,String)->AVSpeechSynthesisVoice? = { identifier,language in
         if !identifier.isEmpty,let voice=AVSpeechSynthesisVoice(identifier:identifier){return voice}
         return AVSpeechSynthesisVoice(language:language)
+    }
+}
+
+struct InkBrowser:View {
+    let books:[Book]
+    var choose:(Book,ReadingInk)->Void
+    var edit:((ReadingInk)->Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var query=""
+    @State private var scope:String?
+    private var annotated:[Book] {books.filter{!$0.editionInk.isEmpty}}
+    struct Entry:Identifiable {
+        let book:Book
+        let note:ReadingInk
+        var id:UUID {note.id}
+    }
+    var results:[Entry] {
+        books.filter{scope==nil || $0.id==scope}.flatMap{book in book.editionInk.compactMap{n in
+            let haystack=[book.title,n.title,n.quote,n.memo].joined(separator:" ")
+            return query.isEmpty || haystack.localizedCaseInsensitiveContains(query) ? Entry(book:book,note:n):nil
+        }}
+    }
+    var body:some View {
+        NavigationStack {
+            VStack(spacing:0) {
+                if edit==nil && !annotated.isEmpty {
+                    ScrollView(.horizontal){
+                        HStack(spacing:8) {
+                            Button("全部"){scope=nil}.foregroundStyle(scope==nil ? Color.blue:Color.secondary).padding(.horizontal,10)
+                            ForEach(annotated){b in
+                                Button {scope=b.id} label:{
+                                    Text(b.title+" · "+String(b.editionInk.count)).font(.subheadline).lineLimit(1).padding(.horizontal,14).frame(height:40)
+                                        .background(scope==b.id ? Color.blue.opacity(0.11):Color.primary.opacity(0.04),in:Capsule())
+                                        .foregroundStyle(scope==b.id ? Color.blue:Color.primary)
+                                }
+                            }
+                        }.padding(.horizontal,14)
+                    }.scrollIndicators(.hidden)
+                }
+                List(results) { e in
+                VStack(alignment:.leading,spacing:9) {
+                    HStack {
+                        Text(e.book.title+" · "+e.note.title).lineLimit(1).foregroundStyle(.secondary)
+                        Spacer()
+                        if let edit {Button("编辑"){edit(e.note)}.buttonStyle(.borderless)}
+                    }.font(.caption)
+                    Button { choose(e.book,e.note) } label:{
+                        VStack(alignment:.leading,spacing:8) {
+                            Text(e.note.quote).font(.system(.body,design:.serif)).padding(.leading,10)
+                                .overlay(alignment:.leading){Rectangle().fill(e.note.tint).frame(width:3)}
+                            if !e.note.memo.isEmpty {Text(e.note.memo).font(.subheadline)}
+                        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }.padding(.vertical,8).listRowSeparator(.hidden)
+                }.listStyle(.plain)
+            }
+            .overlay{if results.isEmpty {Text(query.isEmpty ? "长按正文并拖动选字，松手写批注":"没有匹配的批注").foregroundStyle(.secondary)}}
+            .searchable(text:$query,prompt:"书名、章节、原文或想法")
+            .navigationTitle(edit == nil ? "全部批注":"本书批注")
+            .toolbar { Button("完成"){dismiss()} }
+        }
+    }
+}
+private struct InkEditor:View {
+    @State var note:ReadingInk
+    let existing:Bool
+    let anchor:CGRect?
+    let save:(ReadingInk,Bool)->Void
+    let cancel:()->Void
+    @State private var writing=false
+    @FocusState private var focused:Bool
+    @State private var confirming=false
+    private let symbols=["highlighter","bold","textformat","scribble","line.vertical","underline"]
+    private func position(_ g:GeometryProxy,_ w:CGFloat,_ h:CGFloat)->CGPoint {
+        let box=g.frame(in:.global)
+        guard let a=anchor else { return CGPoint(x:g.size.width/2,y:g.size.height/2) }
+        let above=a.minY-box.minY-h/2-12, below=a.maxY-box.minY+h/2+12
+        let lo=h/2+6,hi=max(lo,g.size.height-lo)
+        let y=above>=lo ? above:(below<=hi ? below:(a.midY>box.midY ? lo:hi))
+        return CGPoint(x:min(g.size.width-w/2-9,max(w/2+9,a.midX-box.minX)),y:min(hi,max(lo,y)))
+    }
+    @ViewBuilder private func symbol(_ i:Int)->some View {
+        switch i {
+        case 2:
+            VStack(spacing:0){Text("A").font(.system(size:16,weight:.medium));Circle().frame(width:3,height:3)}
+        case 3:
+            Canvas {ctx,_ in
+                var path=Path()
+                for x in 0...22 {
+                    let p=CGPoint(x:CGFloat(x),y:10+sin(CGFloat(x)*0.66)*2.5)
+                    if x==0 {path.move(to:p)}else{path.addLine(to:p)}
+                }
+                ctx.stroke(path,with:.foreground,style:StrokeStyle(lineWidth:1.8,lineCap:.round))
+            }.frame(width:22,height:20)
+        case 4:
+            HStack(spacing:3) {
+                Capsule().frame(width:2,height:17)
+                Image(systemName:"text.alignleft").font(.system(size:12))
+            }
+        default: Image(systemName:symbols[i])
+        }
+    }
+    private var tools:some View {
+        VStack(spacing:0){
+            HStack(spacing:0){
+                ForEach(0..<6,id:\.self){i in
+                    Button { note.kind=i } label:{
+                        symbol(i).frame(width:36,height:36)
+                            .foregroundStyle(note.kind==i ? note.tint:Color.primary)
+                            .background(note.kind==i ? note.tint.opacity(0.12):Color.clear,in:RoundedRectangle(cornerRadius:12))
+                            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityLabel(ReadingInk.labels[i]).accessibilityAddTraits(i==note.kind ? .isSelected:[])
+                }
+                Button { writing.toggle();focused=writing } label:{
+                    Image(systemName:"square.and.pencil").frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                }.accessibilityLabel("写想法")
+            }
+            HStack(spacing:0){
+                ForEach(0..<5,id:\.self){i in
+                    Button {note.color=i} label:{
+                        Circle().fill(Color(hex:ReadingInk.palette[i])).frame(width:22,height:22)
+                            .overlay{if i==note.color{Image(systemName:"checkmark").font(.system(size:11,weight:.bold)).foregroundStyle(.white)}}
+                            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityLabel(["琥珀","松绿","蓝","玫瑰","紫"][i]).accessibilityAddTraits(i==note.color ? .isSelected:[])
+                }
+                if existing {
+                    Button {confirming=true} label:{Image(systemName:"trash").font(.system(size:16)).foregroundStyle(.red).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}
+                        .accessibilityLabel("移除批注")
+                        .confirmationDialog("移除这条批注？",isPresented:$confirming,titleVisibility:.visible){
+                            Button("移除",role:.destructive){save(note,true)}
+                        }
+                }
+                Button {save(note,false)} label:{Image(systemName:"checkmark").font(.system(size:17,weight:.semibold)).foregroundStyle(.blue).frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())}
+                    .accessibilityLabel("保存标注")
+            }
+            if writing {
+                TextField("写下想法…",text:$note.memo,axis:.vertical).lineLimit(2,reservesSpace:true).focused($focused)
+                    .font(.system(size:16)).padding(10).background(.quaternary,in:RoundedRectangle(cornerRadius:14)).padding(.horizontal,4).padding(.bottom,4)
+            }
+        }.font(.system(size:18)).buttonStyle(.plain).foregroundStyle(.primary).padding(.horizontal,6).padding(.vertical,4)
+    }
+    var body:some View {
+        GeometryReader { g in
+            let width=min(326,max(0,g.size.width-18)),height:CGFloat=writing ? 168:96
+            Color.clear.contentShape(Rectangle()).onTapGesture{cancel()}
+            tools.frame(width:width).crystal(RoundedRectangle(cornerRadius:25,style:.continuous))
+                .position(position(g,width,height))
+                .animation(.easeInOut(duration:0.17),value:writing)
+                .accessibilityAction(.escape){cancel()}
+        }.onAppear{writing = !note.memo.isEmpty}
     }
 }

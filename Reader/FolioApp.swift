@@ -14,5 +14,5 @@ struct FolioApp:App {
 }
 #if DEBUG && os(iOS)
 #Preview("书架") { Home().environmentObject(Library(preview:true)) }
-#Preview("排版") { ReadingOptions(wallpaper:PageWallpaper(),style:.constant(Typography())) }
+#Preview("排版") { ReadingOptions(automatic:.constant(false),wallpaper:PageWallpaper(),style:.constant(Typography()),fixed:false) }
 #endif

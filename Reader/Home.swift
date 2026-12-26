@@ -13,10 +13,10 @@ extension View {
         if #available(iOS 26, macOS 26, *) {
             self.glassEffect(.regular.interactive(press),in:shape)
                 .background(.background.opacity(0.34),in:shape)
-                .overlay { shape.stroke(Color.primary.opacity(0.08),lineWidth:0.65).allowsHitTesting(false) }
+
         } else {
             self.background(.ultraThinMaterial,in:shape)
-                .overlay(shape.stroke(.white.opacity(0.36),lineWidth:0.7))
+
                 .shadow(color:.black.opacity(0.09),radius:9,y:4)
         }
     }
@@ -47,11 +47,11 @@ struct FloatingDock:View {
                             .font(.system(size:20,weight:.regular)).frame(height:23)
                         Text(item.title).font(.system(size:14,weight:.semibold))
                     }
-                    .foregroundStyle(tab==item ? Color.accentInk:Color.primary.opacity(0.78))
+                    .foregroundStyle(tab==item ? Color.blue:Color.primary.opacity(0.78))
                     .frame(maxWidth:.infinity).frame(height:48).contentShape(Capsule())
                     .background {
                         if tab==item {
-                            Capsule().fill(Color.accentInk.opacity(0.115))
+                            Capsule().fill(Color.blue.opacity(slide==0 ? 0.1:0.18))
                                 .matchedGeometryEffect(id:"selection",in:lens)
                                 .offset(x:slide)
                         }
@@ -278,6 +278,13 @@ struct ReadingStats:View {
                         metric("阅读天数","\(Set(rows.map(\.day)).count) 天")
                         metric("读过的书","\(Set(rows.map(\.bookID)).count) 本")
                     }.padding(.top,10)
+                }
+                PaperStack(books:library.state.books,rows:rows) { book,note in
+                    Task { @MainActor in
+                        try? await Task.sleep(for:.milliseconds(350))
+                        library.record(book,chapter:note.chapter,offset:note.start,progress:book.progress ?? 0)
+                        library.open(book)
+                    }
                 }
                 VStack(spacing:14) {
                     HStack {
@@ -518,5 +525,60 @@ private extension View {
     @ViewBuilder func latestAtEnd()->some View {
         if #available(iOS 17,macOS 14,*) {self.defaultScrollAnchor(.trailing)}
         else {self}
+    }
+}
+
+private struct PaperStack:View {
+    let books:[Book]
+    let rows:[ReadingDay]
+    var jump:(Book,ReadingInk)->Void
+    @State private var expanded=false
+    @State private var notebook=false
+    var body:some View {
+        let times=Dictionary(grouping:rows,by:\.bookID).mapValues{$0.reduce(0.0){$0+$1.seconds}}
+        let used=books.filter{$0.readMM>0}.sorted{$0.readMM>$1.readMM}
+        let mm=used.reduce(0.0){$0+$1.readMM}
+        VStack(alignment:.leading,spacing:14) {
+            Button { withAnimation(.easeInOut(duration:0.22)){expanded.toggle()} } label:{
+                HStack {
+                    VStack(alignment:.leading,spacing:6) {
+                        Label("累计阅读高度",systemImage:expanded ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(.secondary)
+                        Text(mm>0 && mm<0.1 ? "＜0.1 mm":mm<10 ? String(format:"%.1f mm",mm):String(format:"%.1f cm",mm/10)).font(.system(size:30,weight:.semibold,design:.rounded)).monospacedDigit()
+                        Text("约 \(Int((mm*20).rounded())) 页 · \(used.count) 本").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(spacing:1) {
+                        ForEach(used.prefix(10).reversed()) { b in
+                            RoundedRectangle(cornerRadius:3).fill(Color(hex:[0x385b68,0xae7953,0x898676,0x303f59,0x849a96][abs(b.art%5)]).gradient)
+                                .overlay(alignment:.leading){Rectangle().fill(.white.opacity(0.55)).frame(width:1).padding(.leading,11)}
+                                .frame(width:90+CGFloat(b.title.count%5)*5,height:min(14,4+log1p(b.readMM)*2)).offset(x:b.title.count.isMultiple(of:2) ? 4:-3)
+                        }
+                        Divider().frame(width:120)
+                    }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if expanded {
+                Text("按最远进度估算，每面约 600 字，每张双面纸厚 0.1 毫米。分段书按字节估算，固定版面按页数计。跳章会影响结果，旧书重新打开后计入。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                ForEach(used){b in
+                    HStack{
+                        VStack(alignment:.leading,spacing:4){
+                            Text(b.title).lineLimit(1)
+                            let secs=Int(times[b.id] ?? 0)
+                            Text((secs>=60 ? String(secs/60)+" 分钟":String(secs)+" 秒")+" · "+String(b.editionInk.count)+" 条批注").foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(String(format:"%.1f / %.1f mm",b.readMM,Double(b.paperPages ?? 0)*0.05)).monospacedDigit()
+                    }
+                        .font(.footnote)
+                }
+            }
+            Button {notebook=true} label:{
+                HStack{Label("全部批注 · "+String(books.reduce(0){$0+$1.editionInk.count}),systemImage:"highlighter");Spacer();Image(systemName:"chevron.right")}.font(.subheadline)
+            }.buttonStyle(.plain)
+        }.padding(20).crystal(RoundedRectangle(cornerRadius:26))
+        .sheet(isPresented:$notebook) {
+            InkBrowser(books:books,choose:{b,n in notebook=false;jump(b,n)},edit:nil)
+        }
     }
 }

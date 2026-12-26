@@ -147,7 +147,74 @@ private struct ShelfGlyph:View {
     }
 }
 
+private struct SpineRack:View {
+    let books:[Book]
+    let current:Int
+    let height:CGFloat
+    let pick:(Int)->Void
+    let reveal:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    private func art(_ b:Book)->CGImage? {
+        if let file=b.coverFile,let image=ShelfImages.image(Disk.folder.appendingPathComponent(file),small:true){return image}
+        let n=(1...6).contains(b.art) ? b.art:4
+        guard let url=Resources.url("print\(n)","png") else{return nil}
+        return ShelfImages.image(url,small:true)
+    }
+    private func binding(_ b:Book,_ idx:Int)->some View {
+        let chosen=current==idx
+        let colors=[0xf3ede0,0x224555,0xeee6d2,0xaf6257,0xe9e5d9,0xdbc199,0xb6d1c8,0xb84b35,0xe7acb5,0x344568]
+        let h=max(80,height-CGFloat((b.title.count*17+abs(b.art%7)*7)%22))
+        let size=max(12,min(17,(h*0.54)/CGFloat(max(1,min(13,b.title.count)))-2))
+        let count=max(2,Int(h*0.54/(size+2)))
+        return VStack(spacing:0){
+            if h>150 {
+                Text(String(format:"%02d",idx+1)).font(.system(size:10,weight:.medium)).monospacedDigit()
+                    .tracking(1).opacity(0.75).padding(.bottom,14)
+            }
+            ForEach(Array(b.title.prefix(count).enumerated()),id:\.offset){ index,c in
+                Text(index==count-1 && b.title.count>count ? "⋮":String(c)).font(.system(size:size,weight:.medium,design:.serif)).frame(height:size+2)
+            }
+            Spacer(minLength:2)
+            Image(systemName:"mountain.2.fill").font(.system(size:12)).foregroundStyle(.white).shadow(radius:2)
+        }.foregroundStyle(Color(hex:[1,3,7,9].contains(b.art) ? 0xfff3da:0x2a3134))
+            .padding(.vertical,14).frame(width:51,height:h)
+            .background(alignment:.bottom) {
+                if let image=art(b) {
+                    Image(decorative:image,scale:1).resizable().scaledToFill()
+                        .frame(width:51,height:h*0.52,alignment:.bottom).clipped()
+                        .mask(LinearGradient(colors:[.clear,.black,.black],startPoint:.top,endPoint:.bottom))
+                }
+            }
+            .background(Color(hex:colors[abs(b.art%colors.count)]))
+            .overlay(LinearGradient(colors:[.black.opacity(0.13),.white.opacity(0.07),.white.opacity(0.15),.clear,.black.opacity(0.13)],startPoint:.leading,endPoint:.trailing))
+            .clipShape(RoundedRectangle(cornerRadius:4))
+            .shadow(color:.black.opacity(0.16),radius:chosen ? 7:3,y:chosen ? 8:4)
+            .offset(y:chosen ? -18:0)
+    }
+    var body:some View {
+        GeometryReader { g in
+            ScrollViewReader { reader in
+                ScrollView(.horizontal,showsIndicators:false){
+                    LazyHStack(alignment:.bottom,spacing:3){
+                        ForEach(books.indices,id:\.self){i in
+                            Button {pick(i)} label:{binding(books[i],i)}
+                                .buttonStyle(.plain).id(i).accessibilityLabel(books[i].title)
+                                .accessibilityAddTraits(i==current ? .isSelected:[])
+                        }
+                    }.frame(minWidth:max(0,g.size.width-32),minHeight:height+22,alignment:.bottom)
+                        .padding(.horizontal,16).padding(.vertical,15)
+                }
+                .onAppear{if books.count>Int(g.size.width/50){reader.scrollTo(current,anchor:.center)}}
+                .animation(reduce ? nil:.spring(response:0.38,dampingFraction:0.82),value:current)
+                .simultaneousGesture(DragGesture(minimumDistance:16).onEnded{ d in
+                    if d.translation.height < -38 && -d.translation.height>abs(d.translation.width)*1.12 {reveal()}
+                })
+            }
+        }.frame(height:height+60)
+    }
+}
 struct BookRail:View {
+    @AppStorage("shelf.spines") private var spines=false
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var library:Library
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -156,24 +223,16 @@ struct BookRail:View {
     @State private var displacement:CGFloat = 0
     var width:CGFloat=144
     var reveal:()->Void={}
-    private var step:CGFloat { width*0.96+16 }
+    private var step:CGFloat { width+26 }
     func resolved(_ n:Int)->Int { (n % books.count + books.count) % books.count }
     func tile(_ n:Int, in size:CGSize)->some View {
         let delta = CGFloat(n-selection) + displacement/step
         let distance:CGFloat = min(1,abs(delta))
-        let position=CGPoint(x:size.width*0.5+step*delta,y:size.height*0.5+distance*6)
-        let zoom:CGFloat=1-distance*0.2
-        let card=Cover(book:books[resolved(n)])
+        let position=CGPoint(x:size.width*0.5+step*delta,y:size.height*0.5)
+        return Cover(book:books[resolved(n)])
             .frame(width:width,height:width*1.44)
-            .shadow(color:Color.black.opacity(0.17),radius:13,x:0,y:11)
-            .scaleEffect(zoom)
-        #if os(iOS)
-        let angle:Double=reduce ? 0 : -Double(max(-1,min(delta,1)))*24
-        let rotated=card.rotation3DEffect(.degrees(angle),axis:(x:0,y:1,z:0),perspective:0.44)
-        #else
-        let rotated=card
-        #endif
-        return rotated.opacity(1-Double(distance)*0.31)
+            .shadow(color:Color.black.opacity(0.16),radius:14,x:0,y:12)
+            .opacity(1-Double(distance))
             .position(position).zIndex(3-Double(abs(delta)))
     }
     var body:some View {
@@ -181,6 +240,11 @@ struct BookRail:View {
         let book = books[center]
         let awards=BookHonor.list(book,in:library.state.awards)
         VStack(spacing:0) {
+            if spines {
+                SpineRack(books:books,current:center,height:width*1.44,pick:{i in
+                    if i==center{library.open(book)}else{settle(i)}
+                },reveal:reveal)
+            } else {
             GeometryReader { proxy in
                 ZStack {
                     ForEach((selection-2)..<(selection+3),id:\.self) { n in
@@ -189,17 +253,9 @@ struct BookRail:View {
                 }.frame(width:proxy.size.width,height:proxy.size.height)
                 .contentShape(Rectangle())
                 .overlay {
-                    HStack(spacing:0) {
-                        ForEach(-1...1,id:\.self) { side in
-                            Button {
-                                if side==0 || books.count==1 { library.open(book) }
-                                else { settle(selection+side) }
-                            } label:{
-                                Color.clear.frame(width:side==0 ? min(proxy.size.width,width*1.1):nil)
-                                    .frame(maxWidth:side==0 ? min(proxy.size.width,width*1.1):.infinity,maxHeight:.infinity).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }
+                    Button { library.open(book) } label:{
+                        Color.clear.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("打开"+book.title)
                 }
                 .highPriorityGesture(DragGesture(minimumDistance:9).onChanged { gesture in
                     let dx = gesture.translation.width
@@ -216,6 +272,7 @@ struct BookRail:View {
             }.frame(height:width*1.44+60)
             .accessibilityElement(children:.ignore).accessibilityLabel("选书，\(book.title)")
             .accessibilityAdjustableAction { direction in settle(selection + (direction == .increment ? 1:-1)) }
+            }
             let fraction = min(1,max(0,book.progress ?? 0))
             HStack(spacing:9) {
                 Text(book.title).font(.system(size:25,weight:.semibold,design:.serif))
@@ -254,7 +311,7 @@ struct BookRail:View {
         }.selectionFeedback(center)
     }
     func settle(_ n:Int) {
-        withAnimation(reduce ? nil:.spring(duration:0.31,bounce:0.04)) {
+        withAnimation(reduce ? nil:.spring(duration:0.42,bounce:0.03)) {
             displacement=0
             selection = books.count>1 ? n:0
         }
@@ -322,6 +379,7 @@ struct Shelf: View {
             .accessibilityHint(expanded ? "下拉返回封面轮播":"上滑展开全部藏书")
             .accessibilityIdentifier("shelf.fold")
     }
+    @AppStorage("shelf.spines") private var spineMode=false
     private func showcase(_ books:[Book])->some View {
         GeometryReader { g in
             let available=max(0,g.size.height-86)
@@ -375,6 +433,9 @@ struct Shelf: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
                 #endif
                 Menu {
+                    Button(spineMode ? "首页切换为封面":"首页切换为书脊",systemImage:spineMode ? "book.closed":"books.vertical") {
+                        withAnimation(.easeInOut(duration:0.25)){spineMode.toggle()}
+                    }
                     Button("已移出 · 恢复书籍",systemImage:"tray") {showingArchive=true}
                     Menu("外观",systemImage:"circle.lefthalf.filled") {
                         Picker("外观",selection:Binding(get:{ mode },set:{ choice in
@@ -505,13 +566,13 @@ struct Shelf: View {
         .readerChange(of:library.state.books.map(\.id)) { _,_ in rail = 0 }
         .readerChange(of:library.current?.id) { _,id in if id != nil { rail = 0;expanded=false } }
         .confirmationDialog("删除所选 \(selectionIDs.count) 本的应用内副本？",isPresented:$removing,titleVisibility:.visible) {
-            Button("删除副本、进度和书签",role:.destructive){deleteSelected()}
+            Button("删除副本、进度、书签和批注",role:.destructive){deleteSelected()}
             Button("取消",role:.cancel){}
         } message:{Text("无法撤销。保留外部原文件和统计。只想隐藏，请选移出书架，可在书架设置中恢复。")}
         .sheet(isPresented:$showingArchive) {
             NavigationStack {
                 List {
-                    Text("移出只隐藏书籍，保留进度和书签。").foregroundStyle(.secondary)
+                    Text("移出只隐藏书籍，保留进度、书签和批注。").foregroundStyle(.secondary)
                     ForEach(library.state.books.filter{$0.archived==true}) { book in
                         HStack {Text(book.title);Spacer();Button("恢复"){archiveBooks([book.id],false)}}
                     }

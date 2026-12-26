@@ -89,8 +89,8 @@ struct Typography: Equatable, Codable {
     var weight:Double? = 0
     var size:Double = 19
     var kern:Double = 0.5
-    var spacing:Double = 10
-    var paragraphGap:Double? = 13
+    var spacing:Double = 8
+    var paragraphGap:Double? = 9
     var margin:Double = 22
     var indent:Double?
     var footer:Double?
@@ -104,6 +104,7 @@ struct PageLayout: Equatable {
     let scroll:Bool
 }
 struct Typesetter {
+    let ink:[ReadingInk]
     let frameOptions:CFDictionary?
     private var art=[Int:CGImage]()
     let engine: CTFramesetter
@@ -126,7 +127,7 @@ struct Typesetter {
         return [ReadingFonts.selected(font).postscript,ReadingFonts.selected(script ?? 0).postscript]
     }
 
-    init(title:String,body:String,bounds:CGSize,style:Typography,faces:[String]?=nil,scroll:Bool=false,pictures:[Int:CGImage]=[:]) {
+    init(title:String,body:String,bounds:CGSize,style:Typography,faces:[String]?=nil,scroll:Bool=false,pictures:[Int:CGImage]=[:],notes:[ReadingInk]=[]) {
         let vertical=style.upright==true
         let options:CFDictionary?=vertical ? [kCTFrameProgressionAttributeName:CTFrameProgression.rightToLeft.rawValue] as CFDictionary:nil
         frameOptions=options
@@ -138,20 +139,27 @@ struct Typesetter {
         // Only the opening frame reserves headroom. Keep the original string offsets for bookmarks.
         let compact=bounds.height<420
         heading.alignment = .center
-        heading.paragraphSpacing = compact ? 28:min(78,bounds.height*0.108)
-        ruleGap=compact ? 14:24
+        heading.paragraphSpacing = compact ? 28:min(59,bounds.height*0.083)
+        ruleGap=compact ? 13:18
         heading.lineSpacing = 4
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .justified
         paragraph.lineSpacing = style.spacing
         paragraph.paragraphSpacing = style.paragraphGap ?? (style.spacing + 4)
-        paragraph.firstLineHeadIndent = min((style.size + style.kern)*(style.indent ?? 2),max(0,(vertical ? bounds.height:bounds.width)-style.size*2))
-        paragraph.tailIndent = -max(2,style.size*0.08)
+        let extent=vertical ? bounds.height:bounds.width
+        let guardSpace=min(extent*0.06,max(2,ceil(style.size*0.14)))
+        let unit=style.size+max(0,style.kern)
+        paragraph.headIndent=guardSpace
+        paragraph.tailIndent = -guardSpace
+        paragraph.firstLineHeadIndent=guardSpace+min(unit*(style.indent ?? 2),max(0,extent-2*guardSpace-2*unit))
+        heading.headIndent=guardSpace
+        heading.firstLineHeadIndent=guardSpace
+        heading.tailIndent = -guardSpace
         let names=faces ?? Self.families(style.font),family=names[0]
         let color = style.paper == .night ? (style.paper.ink.cgColor ?? CGColor(gray:0.75,alpha:1)):CGColor(gray:(style.gray ?? 39)/255,alpha:1)
-        rule=color.copy(alpha:0.68) ?? color
+        rule=color.copy(alpha:0.28) ?? color
         let titleFace=names[1]
-        let titleSize=min(compact ? 22.0:30.0,max(22,style.size+8))
+        let titleSize=min(compact ? 22.0:30.0,max(22,style.size+6))
         let data = NSMutableAttributedString(string:display(title)+"\n",attributes:[
             .font:CTFontCreateWithName(titleFace as CFString,titleSize,nil),.kern:1.2,
             .paragraphStyle:heading,.foregroundColor:color])
@@ -179,12 +187,17 @@ struct Typesetter {
             data.append(NSAttributedString(string:value+(i+1<lines.count ? "\n":""),attributes:attributes))
         }
         if vertical {data.addAttribute(.verticalGlyphForm,value:1,range:NSRange(location:0,length:data.length))}
+        ink=notes.filter{n in n.start>=0 && n.start<=data.length && n.quote.utf16.count<=data.length-n.start}
+        for n in ink where n.kind==1 {
+            data.addAttribute(.strokeWidth,value:-4.0,range:n.range)
+            if let c=n.tint.cgColor {data.addAttribute(.foregroundColor,value:c,range:n.range)}
+        }
         content = data
         let framesetter = CTFramesetterCreateWithAttributedString(data)
         engine = framesetter
         let path = CGPath(rect:CGRect(origin:.zero,size:bounds),transform:nil)
         rect = path
-        let firstSize=vertical ? CGSize(width:bounds.width*0.84,height:bounds.height):CGSize(width:bounds.width,height:bounds.height-min(bounds.height*0.4,max(42,bounds.height*0.18)))
+        let firstSize=vertical ? CGSize(width:bounds.width*0.84,height:bounds.height):CGSize(width:bounds.width,height:bounds.height-min(bounds.height*0.4,max(42,bounds.height*0.135)))
         let first=CGPath(rect:CGRect(origin:.zero,size:firstSize),transform:nil)
         opening=first
         var offset = 0
@@ -228,6 +241,7 @@ extension Typesetter {
         cg.translateBy(x:0,y:size.height)
         cg.scaleBy(x:1,y:-1)
         let frame=self.frame(page)
+        drawInk(page,cg)
         CTFrameDraw(frame,cg)
         if !art.isEmpty,let rows=CTFrameGetLines(frame) as? [CTLine] {
             for (n,line) in rows.enumerated() {
@@ -264,7 +278,7 @@ extension Typesetter {
         let y=point.y-self.ruleGap
         guard y>1 else { return }
         cg.setStrokeColor(self.rule);cg.setLineWidth(0.75)
-        cg.move(to:CGPoint(x:0,y:y));cg.addLine(to:CGPoint(x:size.width,y:y));cg.strokePath()
+        cg.move(to:CGPoint(x:size.width/2-24,y:y));cg.addLine(to:CGPoint(x:size.width/2+24,y:y));cg.strokePath()
     }
 }
 struct PrintedPage: View, Equatable {
@@ -472,7 +486,7 @@ struct BackgroundControls:View {
 }
 
 enum TurnStyle:String,CaseIterable {
-    case instant,smooth,curl,vertical,cover
+    case instant,smooth,curl,cover,vertical
     var title:String { switch self {
         case .instant:"无动画"
         case .smooth:"平滑"
@@ -482,62 +496,367 @@ enum TurnStyle:String,CaseIterable {
     } }
 }
 
-// A tiny typeset page explains each gesture without relying on platform-specific symbols.
+// Keep the silhouettes legible on a light page and on night paper.
 private struct TurnSample:View {
     let mode:TurnStyle
+    let tint:Color
+    @Environment(\.colorScheme) private var scheme
     var body:some View {
         Canvas { context,_ in
-            let ink=GraphicsContext.Shading.color(.primary)
-            func stroke(_ points:[CGPoint],_ alpha:Double=1){
-                var line=Path();line.addLines(points)
-                context.stroke(line,with:.color(.primary.opacity(alpha)),style:StrokeStyle(lineWidth:1.25,lineCap:.round,lineJoin:.round))
+            let face=GraphicsContext.Shading.color(scheme == .dark ? Color(hex:0x353941):.white)
+            func line(_ points:[CGPoint],_ opacity:Double=1,_ weight:CGFloat=1.65){
+                var path=Path();path.addLines(points)
+                context.stroke(path,with:.color(tint.opacity(opacity)),style:StrokeStyle(lineWidth:weight,lineCap:.round,lineJoin:.round))
             }
-            func leaf(_ x:CGFloat,_ y:CGFloat,_ alpha:Double=1) {
-                let shape=Path(roundedRect:CGRect(x:x,y:y,width:23,height:31),cornerRadius:4)
-                context.fill(shape,with:.color(.primary.opacity(0.035)))
-                context.stroke(shape,with:.color(.primary.opacity(alpha)),lineWidth:1.15)
-                for j in 0..<3 {
-                    let h=y+8+CGFloat(j)*5
-                    stroke([CGPoint(x:x+5,y:h),CGPoint(x:x+(j==2 ? 13:18),y:h)],alpha*0.52)
+            func lines(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat) {
+                for i in 0..<4 {
+                    let h=y+CGFloat(i)*6
+                    line([CGPoint(x:x,y:h),CGPoint(x:x+w*(i==3 ? 0.58:1),y:h)],i==0 ? 0.8:0.48)
                 }
             }
-            switch mode {
-            case .cover: leaf(15,4);leaf(4,4)
-            case .instant: leaf(9,4)
-            case .smooth:
-                leaf(14,4,0.45)
-                stroke([.init(x:24,y:25),.init(x:3,y:25),.init(x:8,y:20)])
-                stroke([.init(x:3,y:25),.init(x:8,y:30)])
-            case .curl:
-                var outline=Path()
-                outline.move(to:.init(x:8,y:5));outline.addLine(to:.init(x:33,y:5))
-                outline.addLine(to:.init(x:33,y:21))
-                outline.addQuadCurve(to:.init(x:19,y:35),control:.init(x:30,y:32))
-                outline.addLine(to:.init(x:8,y:35));outline.closeSubpath()
-                context.stroke(outline,with:ink,style:StrokeStyle(lineWidth:1.2,lineJoin:.round))
-                var fold=Path()
-                fold.move(to:.init(x:19,y:35))
-                fold.addQuadCurve(to:.init(x:33,y:21),control:.init(x:18,y:20))
-                context.stroke(fold,with:ink,lineWidth:1.25)
-                for j in [12,17,22] {stroke([.init(x:13,y:CGFloat(j)),.init(x:j==22 ? 18:27,y:CGFloat(j))],0.5)}
-            case .vertical:
-                leaf(3,4,0.6)
-                stroke([.init(x:30,y:11),.init(x:34,y:7),.init(x:38,y:11)])
-                stroke([.init(x:34,y:7),.init(x:34,y:33)])
-                stroke([.init(x:30,y:29),.init(x:34,y:33),.init(x:38,y:29)])
+            func leaf(_ x:CGFloat,_ y:CGFloat,_ width:CGFloat=40,_ height:CGFloat=50,behind:Bool=false) {
+                let paper=Path(roundedRect:CGRect(x:x,y:y,width:width,height:height),cornerRadius:5)
+                context.fill(paper,with:behind ? .color(tint.opacity(0.17)):face)
+                if !behind {context.stroke(paper,with:.color(tint.opacity(0.34)),lineWidth:1.65)}
             }
-        }.frame(width:40,height:40).accessibilityHidden(true)
+            switch mode {
+            case .instant:
+                leaf(20,5);lines(27,16,26)
+                line([CGPoint(x:34,y:47),CGPoint(x:46,y:47)],0.4)
+            case .smooth:
+                leaf(13,8,39,46,behind:true);leaf(25,5);lines(32,16,26)
+                line([.init(x:40,y:45),.init(x:8,y:45),.init(x:13,y:40)],1,2.1)
+                line([.init(x:8,y:45),.init(x:13,y:50)],1,2.1)
+            case .cover:
+                leaf(32,8,36,45,behind:true);leaf(13,5);lines(20,16,26)
+                line([.init(x:58,y:17),.init(x:58,y:43)],0.4)
+                line([.init(x:20,y:46),.init(x:37,y:46)],0.45)
+            case .curl:
+                var page=Path()
+                page.move(to:.init(x:24,y:5));page.addLine(to:.init(x:56,y:5))
+                page.addQuadCurve(to:.init(x:61,y:10),control:.init(x:61,y:5))
+                page.addLine(to:.init(x:61,y:32))
+                page.addQuadCurve(to:.init(x:39,y:55),control:.init(x:56,y:49))
+                page.addLine(to:.init(x:24,y:55))
+                page.addQuadCurve(to:.init(x:19,y:50),control:.init(x:19,y:55))
+                page.addLine(to:.init(x:19,y:10))
+                page.addQuadCurve(to:.init(x:24,y:5),control:.init(x:19,y:5))
+                context.fill(page,with:face)
+                context.stroke(page,with:.color(tint.opacity(0.4)),lineWidth:1.65)
+                lines(26,16,27)
+                var fold=Path()
+                fold.move(to:.init(x:39,y:55))
+                fold.addQuadCurve(to:.init(x:61,y:32),control:.init(x:40,y:34))
+                fold.addQuadCurve(to:.init(x:39,y:55),control:.init(x:55,y:49))
+                context.fill(fold,with:.color(tint.opacity(0.28)))
+                context.stroke(fold,with:.color(tint),lineWidth:1.65)
+            case .vertical:
+                leaf(14,5,38);lines(21,16,24)
+                line([.init(x:21,y:42),.init(x:42,y:42)],0.3)
+                line([.init(x:21,y:48),.init(x:38,y:48)],0.3)
+                line([.init(x:59,y:17),.init(x:64,y:12),.init(x:69,y:17)],1,1.95)
+                line([.init(x:64,y:12),.init(x:64,y:48)],1,1.95)
+                line([.init(x:59,y:43),.init(x:64,y:48),.init(x:69,y:43)],1,1.95)
+            }
+        }.frame(width:80,height:60).accessibilityHidden(true)
+    }
+}
+private struct TurnSelector:View {
+    let selection:TurnStyle
+    let select:(TurnStyle)->Void
+    @GestureState private var translation:CGFloat=0
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
+    private let modes=TurnStyle.allCases
+    private var blue:Color { Color(hex:scheme == .dark ? 0x88beff:0x256ec4) }
+    private func sample(_ mode:TurnStyle,lit:Bool)->some View {
+        Button {select(mode)} label:{
+            VStack(spacing:6) {
+                TurnSample(mode:mode,tint:lit ? blue:Color(hex:scheme == .dark ? 0xb2bcca:0x738194))
+                    .scaleEffect(lit ? 0.96:0.9)
+                    .shadow(color:lit ? blue.opacity(0.17):Color.black.opacity(0.09),radius:4,y:3)
+                Text(mode.title).font(.system(size:14,weight:lit ? .medium:.regular))
+                    .foregroundStyle(lit ? blue:Color.secondary)
+            }.frame(maxWidth:.infinity,minHeight:100)
+                .background(RadialGradient(colors:[blue.opacity(lit ? 0.13:0),.clear],center:.center,startRadius:0,endRadius:51))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selection==mode ? .isSelected:[])
+    }
+    var body:some View {
+        GeometryReader { geo in
+            let slots=geo.size.width>=490 ? modes.count:3
+            let step=max(1,geo.size.width/CGFloat(slots))
+            let index=modes.firstIndex(of:selection) ?? 1
+            let position=min(CGFloat(modes.count-1),max(0,CGFloat(index)-translation/step))
+            let first=min(CGFloat(modes.count-slots),max(0,position-CGFloat(slots/2)))
+            HStack(spacing:0) {
+                ForEach(modes.indices,id:\.self){i in
+                    sample(modes[i],lit:i==Int(position.rounded())).frame(width:step)
+                        .accessibilityHidden(CGFloat(i)<first || CGFloat(i)>=first+CGFloat(slots))
+                }
+            }.fixedSize(horizontal:true,vertical:false)
+                .offset(x:-step*first)
+                .frame(width:geo.size.width,height:100,alignment:.leading).clipped()
+                .overlay {
+                    HStack {
+                        if first>0.05 { Image(systemName:"chevron.left") }
+                        Spacer()
+                        if first<CGFloat(modes.count-slots)-0.05 { Image(systemName:"chevron.right") }
+                    }.font(.system(size:11,weight:.medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal,12).allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+                .animation(reduce || translation != 0 ? nil:.easeOut(duration:0.25),value:position)
+                .highPriorityGesture(DragGesture(minimumDistance:7)
+                    .updating($translation){g,state,_ in
+                        if abs(g.translation.width)>abs(g.translation.height){state=g.translation.width}
+                    }.onEnded {g in
+                        guard abs(g.translation.width)>abs(g.translation.height) else{return}
+                        let delta = -g.translation.width/step
+                        let shift=Int(abs(delta)+0.69)*(delta<0 ? -1:1)
+                        let next=max(0,min(modes.count-1,index+shift))
+                        if next != index {select(modes[next])}
+                    })
+        }.frame(height:100)
     }
 }
 struct OptionGlass:ViewModifier {
     let selected:Bool
     func body(content:Content)->some View {
         content.crystal(Capsule(),press:true)
-            .overlay { Capsule().strokeBorder(Color.primary.opacity(selected ? 0.55:0.03),lineWidth:selected ? 1.1:0.6).allowsHitTesting(false) }
+
             .shadow(color:.black.opacity(selected ? 0.09:0.025),radius:6,y:3)
     }
 }
+// The light follows the touch. Commit once on release, so dragging never repaginates a book.
+private struct ReadingStrip:View {
+    let labels:[String]
+    let selection:Int
+    let select:(Int)->Void
+    @GestureState private var x:CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
+    private var blue:Color { Color(hex:scheme == .dark ? 0x88beff:0x256ec4) }
+    var body:some View {
+        GeometryReader { geo in
+            let width=geo.size.width/CGFloat(labels.count)
+            let center=x.map {min(geo.size.width-width/2,max(width/2,$0))} ?? ((CGFloat(selection)+0.5)*width)
+            let focus=min(labels.count-1,max(0,Int(center/max(1,width))))
+            ZStack(alignment:.leading) {
+                Ellipse().fill(RadialGradient(colors:[blue.opacity(x==nil ? 0.13:0.25),.clear],center:.center,startRadius:0,endRadius:width*0.55))
+                    .frame(width:width*1.15,height:35).blur(radius:4)
+                    .offset(x:center-width*0.575).allowsHitTesting(false)
+                HStack(spacing:0){
+                    ForEach(labels.indices,id:\.self){i in
+                        Button {select(i)} label:{
+                            VStack(spacing:4){
+                                if i==0 {
+                                    Text("Aa").font(.system(size:20,weight:i==focus ? .medium:.regular))
+                                } else {
+                                    Image(systemName:"sun.max")
+                                        .font(.system(size:21,weight:i==focus ? .medium:.regular))
+                                }
+                            }.foregroundStyle(i==focus ? blue:Color.secondary)
+                                .frame(width:width,height:geo.size.height).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(labels[i]).accessibilityAddTraits(i==selection ? .isSelected:[])
+                    }
+                }
+            }.frame(width:geo.size.width,height:geo.size.height,alignment:.leading)
+                .contentShape(Rectangle())
+                .animation(reduce || x != nil ? nil:.easeOut(duration:0.23),value:center)
+                .highPriorityGesture(DragGesture(minimumDistance:6)
+                    .updating($x){g,state,_ in
+                        if abs(g.translation.width)>abs(g.translation.height){state=g.location.x}
+                    }.onEnded {g in
+                        guard abs(g.translation.width)>abs(g.translation.height) else{return}
+                        select(min(labels.count-1,max(0,Int(g.location.x/max(1,width)))))
+                    })
+        }.frame(height:44)
+    }
+}
+// The ribbon and short lines distinguish the contents from the open-book turn mode.
+struct ContentsGlyph:View {
+    var body:some View {
+        Path { path in
+            path.addRoundedRect(in:CGRect(x:3.5,y:2.5,width:17,height:19),cornerSize:CGSize(width:3,height:3))
+            path.move(to:CGPoint(x:13,y:2.5))
+            path.addLine(to:CGPoint(x:13,y:9.5))
+            path.addLine(to:CGPoint(x:15.25,y:7.9))
+            path.addLine(to:CGPoint(x:17.5,y:9.5))
+            path.addLine(to:CGPoint(x:17.5,y:2.5))
+            for (y,end) in [(8.0,9.6),(12.5,16.6),(16.7,13.7)] {
+                path.move(to:CGPoint(x:7,y:y))
+                path.addLine(to:CGPoint(x:end,y:y))
+            }
+        }
+        .stroke(style:StrokeStyle(lineWidth:1.55,lineCap:.round,lineJoin:.round))
+        .frame(width:24,height:24).accessibilityHidden(true)
+    }
+}
+
+private struct PaperControl:View {
+    let title:String
+    @Binding var value:Double
+    let range:ClosedRange<Double>
+    let step:Double
+    let ends:[String]
+    let surface:Color
+    @GestureState private var moving=false
+    private var sizeControl:Bool { title=="字号" }
+    private var showsNumber:Bool { sizeControl || title=="灰度" }
+    private func nudge(_ amount:Double){
+        value=min(range.upperBound,max(range.lowerBound,value+amount*step))
+    }
+    var body:some View {
+        GeometryReader { proxy in
+            let inset:CGFloat=showsNumber ? 40:23
+            let width=max(1,proxy.size.width-2*inset-36)
+            let fraction=min(1,max(0,(value-range.lowerBound)/(range.upperBound-range.lowerBound)))
+            ZStack {
+                Capsule().fill(Color.primary.opacity(moving ? 0.092:0.055)).frame(height:36)
+                HStack(spacing:0){
+                    ForEach(0..<2,id:\.self){i in
+                        if i==1 {Spacer(minLength:0)}
+                        Button { nudge(i==0 ? -1:1) } label:{
+                            Text(ends[i]).font(.system(size:sizeControl && i==1 ? 18:13))
+                                .opacity(title=="灰度" && i==1 ? 0.64:1)
+                                .frame(width:40,height:44).contentShape(Rectangle())
+                        }.accessibilityLabel((i==0 ? "减小":"增大")+title)
+                    }
+                }.buttonStyle(.plain)
+                ZStack(alignment:.leading) {
+                    Color.clear.frame(height:44)
+                    Circle().fill(surface)
+                        .overlay(Circle().fill(Color.white.opacity(0.13)))
+                        .shadow(color:Color.black.opacity(0.12),radius:6,y:2)
+                        .overlay {
+                            Text(showsNumber || moving ? value.formatted():title)
+                                .font(.system(size:showsNumber ? 14:12,weight:.medium).monospacedDigit())
+                                .foregroundStyle(moving ? Color.blue:Color.primary)
+                        }.frame(width:36,height:36)
+                        .scaleEffect(moving ? 1.08:1)
+                        .offset(x:width*fraction)
+                }.contentShape(Rectangle())
+                    .highPriorityGesture(DragGesture(minimumDistance:0)
+                        .updating($moving){_,state,_ in state=true}
+                        .onChanged { g in
+                            let x=max(0,min(1,(g.location.x-18)/width))
+                            let next=range.lowerBound+((range.upperBound-range.lowerBound)*x/step).rounded()*step
+                            if next != value {value=next}
+                        })
+                    .padding(.horizontal,inset).accessibilityElement().accessibilityLabel(title).accessibilityValue(value.formatted())
+                    .accessibilityAdjustableAction{ nudge($0 == .increment ? 1:-1) }
+            }
+        }.frame(height:44)
+    }
+}
+
+// Match the matte rail and raised paper thumb used by the typography sliders.
+private struct PaperSwitch<Swipe:Gesture>:ToggleStyle {
+    let swipe:Swipe
+    let surface:Color
+    let tint:Color
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
+    @GestureState private var drag:CGFloat=0
+    func makeBody(configuration c:Configuration)->some View {
+        let on=c.isOn
+        let offset=max(-14,min(14,(on ? 14 : -14)+drag))
+        return Button { c.isOn.toggle() } label:{
+            HStack(spacing:12) {
+                c.label.frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                    .contentShape(Rectangle()).simultaneousGesture(swipe)
+                ZStack {
+                    Capsule().fill(on ? tint.opacity(0.23):Color.primary.opacity(0.075))
+                        .frame(width:58,height:30)
+                    Circle().fill(surface)
+                        .overlay(Circle().fill(.white.opacity(scheme == .dark ? 0.19:0.34)))
+                        .shadow(color:.black.opacity(0.15),radius:4,y:2)
+                        .overlay {
+                            Image(systemName:"checkmark").font(.system(size:12,weight:.semibold))
+                                .foregroundStyle(tint).opacity(on ? 1:0)
+                        }
+                        .frame(width:28,height:28).offset(x:offset)
+                }.frame(width:58,height:44).contentShape(Rectangle())
+                    .highPriorityGesture(DragGesture(minimumDistance:7)
+                        .updating($drag) {g,v,_ in
+                            if abs(g.translation.width)>abs(g.translation.height){v=g.translation.width}
+                        }
+                        .onEnded {g in
+                            let dx=g.translation.width
+                            guard abs(dx)>abs(g.translation.height),abs(dx)>9 else{return}
+                            c.isOn=dx>0
+                        })
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .animation(reduce || drag != 0 ? nil:.easeOut(duration:0.17),value:offset)
+            .accessibilityRepresentation {Toggle(isOn:c.$isOn){c.label}.toggleStyle(.switch)}
+    }
+}
+
+// Persist locations independently of the book and the typesetting cache.
+struct PageInfo:RawRepresentable,Equatable {
+    enum Field:Int,CaseIterable {
+        case chapter,page,total,progress,time,battery
+        var name:String { ["当前章标题","页码","总页数","全书进度","时间","电量"][rawValue] }
+    }
+    enum Place:Int,CaseIterable {
+        case hidden,top,bottom,opening
+        var name:String { ["隐藏","页眉","页脚","仅章首"][rawValue] }
+    }
+    private var places:[Place]=[.opening,.bottom,.bottom,.hidden,.bottom,.bottom]
+    init() {}
+    init?(rawValue:String) {
+        guard rawValue.count==places.count else{return nil}
+        for (i,char) in rawValue.enumerated() {
+            guard let n=char.wholeNumberValue,let p=Place(rawValue:n),i==0 || p != .opening else{return nil}
+            places[i]=p
+        }
+    }
+    var rawValue:String { places.map{String($0.rawValue)}.joined() }
+    subscript(field:Field)->Place {
+        get {places[field.rawValue]}
+        set {places[field.rawValue]=newValue}
+    }
+    func has(_ place:Place)->Bool {places.contains(place)}
+}
+
+private struct PageInfoOptions:View {
+    @Binding var info:PageInfo
+    let fixed:Bool
+    let tint:Color
+    var body:some View {
+        VStack(spacing:3) {
+            ForEach(PageInfo.Field.allCases,id:\.self){field in
+                HStack(spacing:4) {
+                    Text(field.name).font(.system(size:14))
+                    Spacer(minLength:0)
+                    HStack(spacing:0) {
+                        ForEach(PageInfo.Place.allCases.filter{$0 != .opening || field == .chapter},id:\.self){place in
+                            let selected=info[field]==place
+                            Button {
+                                info[field]=place
+                            } label:{
+                                Text(place.name).font(.system(size:13,weight:selected ? .medium:.regular))
+                                    .foregroundStyle(selected ? tint:Color.secondary)
+                                    .frame(width:place == .opening ? 54:46,height:31)
+                                    .background(selected ? tint.opacity(0.13):.clear,in:Capsule())
+                                    .frame(height:44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel(field.name+"，"+place.name)
+                                .accessibilityAddTraits(selected ? .isSelected:[])
+                        }
+                    }
+                }
+            }
+            Text(fixed ? "页码按原文件计算。" : "页码和总页数按当前章节计算，随排版调整。")
+                .font(.system(size:12)).foregroundStyle(.secondary)
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
+        }
+    }
+}
+
 struct ReadingOptions:View {
+    @AppStorage("reader.pageInfo") private var info=PageInfo()
     @Binding var automatic:Bool
     @AppStorage("reader.autoDelay") private var autoDelay=30.0
     @AppStorage("reader.oled") private var oled=false
@@ -553,86 +872,195 @@ struct ReadingOptions:View {
     @State private var pickFont=false
     @State private var fontProblem:String?
     @State private var importing=false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section=0
     @State private var resetting=false
     @Binding var style:Typography
-    private var accent:Color { Color.primary }
-    var body:some View {
-        VStack(spacing:16) {
-            HStack {
-                Text("阅读设置").font(.system(size:21,weight:.bold))
-                Spacer()
-                Button { resetting=true } label:{
-                    Label("恢复默认",systemImage:"arrow.counterclockwise").font(.system(size:13,weight:.medium))
-                        .padding(.horizontal,13).frame(height:38).contentShape(Capsule())
-                }.buttonStyle(.plain).crystal(Capsule(),press:true)
-                Button { dismiss() } label:{
-                    Image(systemName:"checkmark").font(.system(size:16,weight:.semibold)).frame(width:44,height:44)
-                }.buttonStyle(.plain).crystal(Circle(),press:true).accessibilityLabel("完成")
-            }
-            HStack(spacing:9) {
-                ForEach(0..<3,id:\.self) { i in
-                    Button { section=i } label:{
-                        HStack(spacing:6) {
-                            Image(systemName:["textformat.size","book.pages","sun.max"][i]).font(.system(size:15))
-                            Text(["排版","翻页","显示"][i]).font(.system(size:15,weight:.semibold))
-                        }.frame(maxWidth:.infinity,minHeight:44).contentShape(Capsule())
-                            .foregroundStyle(Color.primary.opacity(section==i ? 1:0.62))
-                            .modifier(OptionGlass(selected:section==i))
-                    }.buttonStyle(.plain).accessibilityAddTraits(section==i ? .isSelected:[])
-                }
-            }.glassGroup(distance:5)
-            ScrollView {
-                VStack(alignment:.leading,spacing:14) {
-                    switch section {
-                    case 1: turning
-                    case 2: display
-                    default: typography
+    let fixed:Bool
+    @State private var detail:Detail?
+    @State private var fine=2
+    private var blue:Color { Color(hex:scheme == .dark ? 0x88beff:0x256ec4) }
+    private enum Detail:String { case type="精细排版",screen="文字与屏幕",image="自定义背景",interval="自动翻页",pageInfo="页眉与页脚" }
+    private var accent:Color { scheme == .dark ? Color(hex:0xf4f4f6):Color(hex:0x1b2025) }
+    var close:(()->Void)?=nil
+    var showContents:()->Void={}
+    private func finish() {
+        if let close {close()} else {dismiss()}
+    }
+
+    #if os(iOS)
+    @State private var expanded=false
+    @GestureState private var pull:CGFloat=0
+    private var compactHeight:CGFloat {
+        switch detail {
+        case .type:return 372
+        case .screen:return fixed ? 237:324
+        case .interval:return 226
+        case .image:return 350
+        case .pageInfo:return 412
+        case nil:
+            if section==1 {return volume ? 382:324}
+            if section==2 {return fixed || style.paper == .night ? 270:314}
+            return fixed ? 216:260
+        }
+    }
+    private var handle:some View {
+        Capsule().fill(Color.secondary.opacity(0.36)).frame(width:34,height:4)
+            .frame(maxWidth:.infinity).frame(height:24).contentShape(Rectangle())
+            .onTapGesture { expanded.toggle() }
+            .gesture(DragGesture(minimumDistance:5)
+                .updating($pull){g,v,_ in v=g.translation.height}
+                .onEnded {g in
+                    let dy=g.translation.height
+                    if dy < -24 {expanded=true}
+                    if dy>42 || (dy>12 && g.predictedEndTranslation.height>100) {
+                        if expanded {expanded=false} else {finish()}
                     }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4).padding(.horizontal,2)
-            }.scrollIndicators(.hidden)
-        }.padding(.horizontal,20).padding(.top,18).tint(accent)
-        .background((scheme == .dark ? Color(hex:0x121214):Color.white).ignoresSafeArea())
+                })
+            .accessibilityElement().accessibilityLabel(expanded ? "收起面板":"展开面板")
+            .accessibilityAddTraits(.isButton).accessibilityAction {expanded.toggle()}
+    }
+    var body:some View {
+        GeometryReader { geo in
+            let limit=max(1,geo.size.height-8)
+            let base=min(limit,expanded ? max(compactHeight,geo.size.height*0.76):compactHeight)
+            VStack(spacing:0) {
+                handle
+                optionsContent
+            }
+            .frame(maxWidth:640)
+            .frame(maxWidth:.infinity)
+            .frame(height:min(limit,max(min(130,limit),base-pull)),alignment:.top)
+            .background {
+                // Extend only the paper below the home indicator and behind landscape cutouts.
+                RoundedRectangle(cornerRadius:25,style:.continuous)
+                    .fill(sheetPaper).padding(.bottom,-32)
+                    .ignoresSafeArea(.container,edges:[.horizontal,.bottom])
+                    .shadow(color:.black.opacity(0.07),radius:16,y:-3)
+                    .onTapGesture { }
+            }
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape){finish()}
+            .animation(reduceMotion || pull != 0 ? nil:.easeOut(duration:0.2),value:base)
+            .frame(maxHeight:.infinity,alignment:.bottom)
+        }
+    }
+    #else
+    var body:some View {optionsContent.background(sheetPaper)}
+    #endif
+    private var optionsContent:some View {
+        VStack(spacing:0) {
+            if let detail {
+                HStack {
+                    Button { self.detail=nil } label:{
+                        Image(systemName:"chevron.left").frame(width:44,height:44,alignment:.leading).contentShape(Rectangle())
+                    }.accessibilityLabel("返回")
+                    Spacer()
+                    Text(detail.rawValue).font(.system(size:15,weight:.medium))
+                    Spacer()
+                    finishReadingOptions
+                }.buttonStyle(.plain)
+            }
+            ScrollView {
+                VStack(alignment:.leading,spacing:0) {
+                    if let detail { details(detail) }
+                    else if section==1 { turning }
+                    else if section==2 { display }
+                    else if fixed {
+                        Text("原版页面保留文件内的字体与排版").foregroundStyle(.secondary).padding(.vertical,24)
+                        paperLink("翻页方式"){section=1}
+                    } else { typography }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.top,detail==nil && section==0 ? 8:0).padding(.bottom,detail==nil ? 0:16)
+            }.id(detail?.rawValue ?? String(section)).transition(.opacity)
+            if detail==nil {
+                GeometryReader { g in
+                HStack(spacing:0) {
+                    Button(action:showContents) {
+                        ContentsGlyph().frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+                    }.accessibilityLabel("目录").accessibilityIdentifier("settings.toc")
+                    ReadingStrip(labels:["排版","显示"],selection:section==2 ? 1:0){i in
+                        withAnimation(reduceMotion ? nil:.easeOut(duration:0.2)){section=i==0 ? 0:2}
+                    }.frame(width:g.size.width*0.5)
+                    Button {detail=fixed ? .screen:.type} label:{
+                        Image(systemName:"slider.horizontal.3").frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+                    }.accessibilityLabel(fixed ? "屏幕设置":"精细排版")
+                }.font(.system(size:20,weight:.regular)).foregroundStyle(Color.primary.opacity(0.74))
+                    .buttonStyle(.plain)
+                }.frame(height:48)
+            }
+        }.font(.system(size:14)).padding(.horizontal,20).tint(blue).foregroundStyle(Color.primary)
+        .toggleStyle(PaperSwitch(swipe:pageSwipe,surface:sheetPaper,tint:blue))
+        .environment(\.colorScheme,style.paper == .night ? .dark:.light)
         .confirmationDialog("恢复默认阅读设置？",isPresented:$resetting,titleVisibility:.visible) {
             Button("恢复默认",role:.destructive) {
-                style=Typography();oled=false;autoDelay=30;automatic=false;pinned=false;hideStatus=false;bothNext=false;volume=false;turnStyle = .smooth;wallpaper.reset()
+                style=Typography();info=PageInfo();oled=false;autoDelay=30;automatic=false;pinned=false;hideStatus=false;bothNext=false;volume=false;turnStyle = .smooth;wallpaper.reset()
+            }
+        }
+    }
+    private func link(_ name:String,_ value:String="",action:@escaping ()->Void)->some View {
+        Button(action:action) {
+            HStack(spacing:6){
+                Text(name)
+                Spacer()
+                Text(value).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+    private var start:some View {
+        Button(automatic ? "暂停":"开始") {automatic.toggle();finish()}
+            .font(.system(size:13,weight:.medium)).frame(width:58,height:30)
+            .foregroundStyle(blue)
+            .background(Capsule().fill(blue.opacity(0.105))).frame(minHeight:44).contentShape(Rectangle()).buttonStyle(.plain)
+    }
+    private var pageSwipe:some Gesture {
+        DragGesture(minimumDistance:15).onEnded {g in
+            let dx=g.translation.width
+            guard detail==nil,abs(dx)>34,abs(dx)>abs(g.translation.height)*1.5 else{return}
+            withAnimation(reduceMotion ? nil:.easeOut(duration:0.22)){
+                section=dx<0 ? 2:0
             }
         }
     }
     private var turning:some View {
         Group {
-            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
-                ForEach(TurnStyle.allCases,id:\.self) { item in
-                    let chosen=turnStyle==item
-                    Button {
-                        if item == .vertical {style.upright=false}
-                        withAnimation(.easeInOut(duration:0.2)){turnStyle=item}
-                    } label:{
-                        HStack(spacing:7) {
-                            TurnSample(mode:item)
-                            Text(item.title).font(.system(size:14,weight:.medium)).lineLimit(1).minimumScaleFactor(0.78)
-                            Spacer(minLength:0)
-                            Image(systemName:"checkmark.circle.fill").font(.system(size:15)).opacity(chosen ? 1:0)
-                        }.padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:70)
-                            .foregroundStyle(Color.primary.opacity(chosen ? 1:0.68))
-                            .background(Color.primary.opacity(chosen ? 0.075:0.015),in:RoundedRectangle(cornerRadius:21))
-                            .crystal(RoundedRectangle(cornerRadius:21),press:true)
-                            .overlay {RoundedRectangle(cornerRadius:21).strokeBorder(Color.primary.opacity(chosen ? 0.38:0.06),lineWidth:1)}
-                            .contentShape(RoundedRectangle(cornerRadius:21))
-                    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected:[])
-                }
-            }.glassGroup(distance:6)
-            Text(turnStyle == .vertical ? "上下连续滚动，拉到顶部后再下拉添加书签。" : "左右滑动翻页，下拉添加书签，轻点中央打开菜单。")
-                .font(.footnote).foregroundStyle(.secondary)
-            Stepper("自动翻页 · 每 \(Int(autoDelay)) 秒",value:$autoDelay,in:5...120,step:5)
-            Button(automatic ? "暂停自动翻页":"开始自动翻页") {automatic.toggle();dismiss()}
-                .frame(maxWidth:.infinity,minHeight:44).crystal(Capsule(),press:true)
-            HStack { Text("轻点左右两侧均翻到下一页");Spacer();Toggle("轻点左右两侧均翻到下一页",isOn:$bothNext).labelsHidden() }.frame(minHeight:48)
-            Divider()
-            HStack { Text("音量键翻页");Spacer();Toggle("音量键翻页",isOn:$volume).labelsHidden() }.frame(minHeight:48)
-            Text("音量减翻到下一页，音量加返回上一页。iPhone 会同时调整音量，达到上下限后同向按键无效。")
-                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.font(.system(size:16)).toggleStyle(.switch)
+            TurnSelector(selection:turnStyle){item in
+                if item == .vertical {style.upright=false}
+                turnStyle=item
+            }.padding(.horizontal,-8).padding(.bottom,10)
+            VStack(spacing:0) {
+            Toggle("轻点两侧均翻到下一页",isOn:$bothNext).frame(minHeight:44)
+            Toggle("音量键翻页",isOn:$volume).frame(minHeight:44)
+            if volume {Text("音量减翻到下一页，音量加返回上一页。系统音量会同时变化，到达上下限后同向按键无效。").font(.footnote).foregroundStyle(.secondary).padding(.bottom,12)}
+            HStack(spacing:12) {
+                link("自动翻页","\(Int(autoDelay)) 秒 / 页"){detail = .interval}
+                start
+            }.frame(minHeight:48)
+            }
+        }
+    }
+    private var resetButton:some View {
+        Button("恢复默认设置"){resetting=true}.foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:54)
+    }
+    @ViewBuilder private func details(_ target:Detail)->some View {
+        switch target {
+        case .interval:
+            row("秒/页",$autoDelay,5...120,5)
+            start.frame(maxWidth:.infinity).padding(.vertical)
+        case .pageInfo: PageInfoOptions(info:$info,fixed:fixed,tint:blue)
+        case .type: fineTuning
+        case .image: BackgroundControls(style:style,wallpaper:wallpaper).padding(.top,18)
+        case .screen:
+            if !fixed {
+                Toggle("从右向左竖排",isOn:Binding(get:{style.upright==true},set:{style.upright=$0;if $0 && turnStyle == .vertical {turnStyle = .smooth}})).frame(minHeight:44)
+                Toggle("繁体转简体",isOn:Binding(get:{style.simplify==true},set:{style.simplify=$0})).frame(minHeight:44)
+            }
+            Toggle("隐藏系统状态栏",isOn:$hideStatus).frame(minHeight:44)
+            Toggle("常驻书名栏",isOn:$pinned).frame(minHeight:44)
+            resetButton
+        }
     }
     private var currentPaper:Paper? { wallpaper.enabled ? nil : style.paper }
     private func swatch(_ paper:Paper)->some View {
@@ -641,62 +1069,94 @@ struct ReadingOptions:View {
             style.paper=paper
             wallpaper.enabled=false
         } label:{
-            Capsule().fill(paper.background).frame(width:68,height:44)
-                .overlay { Capsule().strokeBorder(selected ? accent:Color.secondary.opacity(0.24),lineWidth:selected ? 1.7:0.7) }
+            Circle().fill(paper.background).frame(width:40,height:40)
+                .shadow(color:.black.opacity(0.09),radius:3,y:1)
                 .overlay {
                     if selected { Image(systemName:"checkmark").font(.system(size:15,weight:.semibold)).foregroundStyle(paper.ink) }
-                }.contentShape(Capsule())
+                }.frame(width:44,height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(paper.title).accessibilityAddTraits(selected ? .isSelected:[]).id(paper)
     }
+    private var customPaper:some View {
+        Button { detail = .image } label:{
+            ZStack {
+                Circle().fill(Color.primary.opacity(0.065))
+                if let image=wallpaper.image {
+                    Image(decorative:image,scale:1).resizable().scaledToFill()
+                        .frame(width:40,height:40).clipShape(Circle())
+                    Circle().fill(.black.opacity(0.28))
+                }
+                Image(systemName:wallpaper.enabled && wallpaper.image != nil ? "checkmark":"photo")
+                    .font(.system(size:17,weight:.medium))
+                    .foregroundStyle(wallpaper.image == nil ? Color.primary.opacity(0.68):.white)
+            }.frame(width:40,height:40).frame(width:44,height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("自定义背景")
+            .accessibilityAddTraits(wallpaper.enabled && wallpaper.image != nil ? .isSelected:[])
+    }
     private var paperStrip:some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack(spacing:10) {
-                    ForEach(Paper.allCases,id:\.self) { paper in
-                        swatch(paper)
+        GeometryReader { geo in
+            let gap=min(20,max(8,(geo.size.width-264)/5))
+            HStack(spacing:gap) {
+                customPaper
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing:gap) {
+                            ForEach(Paper.allCases,id:\.self) { paper in
+                                swatch(paper)
+                            }
+                        }.padding(.vertical,4)
+                    }.scrollIndicators(.hidden)
+                    .readerChange(of:currentPaper,initial:true) { _,id in
+                        if let id { proxy.scrollTo(id) }
                     }
                 }
-            }.scrollIndicators(.hidden)
-            .readerChange(of:currentPaper,initial:true) { _,id in
-                if let id { proxy.scrollTo(id) }
-            }
-        }.frame(height:46)
+            }.frame(height:52)
+        }.frame(height:52)
     }
     private var display:some View {
         Group {
-            Toggle("竖排 · 从右向左",isOn:Binding(get:{style.upright==true},set:{style.upright=$0;if $0 && turnStyle == .vertical {turnStyle = .smooth}})).frame(minHeight:46)
-            Toggle("繁体转简体",isOn:Binding(get:{style.simplify==true},set:{style.simplify=$0})).frame(minHeight:46)
-            if style.paper != .night {
-                row("灰度",Binding(get:{style.gray ?? 39},set:{style.gray=$0}),0...128,1)
+            paperStrip.padding(.bottom,8)
+            if !fixed && style.paper != .night {
+                PaperControl(title:"灰度",value:Binding(get:{style.gray ?? 39},set:{style.gray=$0}),
+                             range:0...128,step:1,ends:["深","浅"],surface:sheetPaper)
             }
-            HStack { Text("隐藏系统状态栏");Spacer();Toggle("隐藏系统状态栏",isOn:$hideStatus).labelsHidden() }.frame(minHeight:46)
-            HStack { Text("常驻书名操作栏");Spacer();Toggle("常驻书名操作栏",isOn:$pinned).labelsHidden() }.frame(minHeight:46)
-            Divider()
-            Toggle("夜间使用 OLED 纯黑",isOn:$oled)
-            Text("阅读背景").font(.headline)
-            paperStrip
-            BackgroundControls(style:style,wallpaper:wallpaper)
-        }.toggleStyle(.switch)
+            VStack(spacing:0) {
+            Toggle("夜间纯黑",isOn:$oled).frame(minHeight:44)
+            link("页眉与页脚"){detail = .pageInfo}
+            link(fixed ? "屏幕与状态栏":"文字与屏幕",fixed ? "":((style.upright==true ? "竖排":"横排")+" · "+(style.simplify==true ? "转简体":"原文"))){detail = .screen}
+            }
+        }
+    }
+    private var sheetPaper:Color {
+        if style.paper == .night {return Color(hex:oled ? 0:0x191b1e)}
+        return style.paper.background
+    }
+    private var finishReadingOptions:some View {
+        Button {finish()} label:{
+            Image(systemName:"xmark").font(.system(size:16,weight:.medium))
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel("关闭设置")
+    }
+    private func paperLink(_ name:String,action:@escaping ()->Void)->some View {
+        Button(action:action) {
+            HStack(spacing:5){
+                Text(name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength:0)
+                Image(systemName:"chevron.right").font(.system(size:12)).foregroundStyle(.secondary)
+            }.padding(.horizontal,15).frame(maxWidth:.infinity).frame(height:36)
+                .background(Color.primary.opacity(0.055),in:Capsule())
+                .frame(height:44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
     private var typography:some View {
-        Group {
-            HStack {
-                ForEach(0..<3,id:\.self) { i in
-                    Button(["紧凑","舒展","大字"][i]) {
-                        style.size=[17,20,29][i];style.spacing=[6,10,12][i];style.paragraphGap=[6.0,13,18][i]
-                        style.margin=[18,23,20][i];style.kern=0.5;style.indent=2;style.footer=36
-                    }.frame(maxWidth:.infinity,minHeight:40).crystal(Capsule(),press:true)
-                }
+        VStack(spacing:15) {
+            PaperControl(title:"字号",value:$style.size,range:12...56,step:1,ends:["A","A"],surface:sheetPaper)
+            HStack(spacing:18) {
+                PaperControl(title:"边距",value:$style.margin,range:14...42,step:2,ends:["小","大"],surface:sheetPaper)
+                PaperControl(title:"行距",value:$style.spacing,range:2...18,step:1,ends:["紧","松"],surface:sheetPaper)
             }
-            Button { chooseFont=true } label:{
-                HStack {
-                    Text("正文字体 · 导入").font(.system(size:15))
-                    Spacer()
-                    let face=ReadingFonts.selected(style.font)
-                    Text(face.name).font(.custom(face.postscript,size:18)).lineLimit(1)
-                    Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                }.padding(.horizontal,17).frame(height:54).crystal(Capsule(),press:true)
-            }.buttonStyle(.plain)
+            HStack(spacing:18) {
+                paperLink(ReadingFonts.selected(style.font).name){chooseFont=true}
+                    .accessibilityLabel("字体，"+ReadingFonts.selected(style.font).name)
             .sheet(isPresented:$chooseFont) {
                 VStack(spacing:0) {
                     HStack {
@@ -739,37 +1199,84 @@ struct ReadingOptions:View {
                 .frame(width:385,height:550)
                 #endif
             }
-            VStack(spacing:4) {
-                row("缩进",Binding(get:{style.indent ?? 2},set:{style.indent=$0}),0...4,0.5)
-                row("页底",Binding(get:{style.footer ?? 37},set:{style.footer=$0}),24...98,2)
-                row("字号",$style.size,12...56,1)
-                row("字重",Binding(get:{ style.weight ?? 0 },set:{ style.weight=$0 }),0...5,1)
-                row("行距",$style.spacing,2...18,1)
-                row("段距",Binding(get:{ style.paragraphGap ?? 13 },set:{ style.paragraphGap=$0 }),0...36,1)
-                row("字距",$style.kern,0...4,0.5)
-                row("边距",$style.margin,14...42,2)
+                paperLink("翻页方式"){withAnimation(reduceMotion ? nil:.easeOut(duration:0.2)){section=1}}
+            }.contentShape(Rectangle()).simultaneousGesture(pageSwipe)
+        }
+    }
+    private func layoutChoice(_ i:Int)->some View {
+        let size=[17.0,20,29][i],leading=[6.0,10,12][i],gap=[6.0,13,18][i],edge=[18.0,23,20][i]
+        let active=style.size==size && style.spacing==leading && style.paragraphGap==gap && style.margin==edge && style.kern==0.5 && style.indent==2 && style.footer==36
+        return Button {
+            style.size=size;style.spacing=leading;style.paragraphGap=gap;style.margin=edge
+            style.kern=0.5;style.indent=2;style.footer=36
+        } label:{
+            HStack(spacing:8) {
+                VStack(alignment:.leading,spacing:CGFloat(2+i)){
+                    ForEach(0..<(5-i),id:\.self){j in
+                        Capsule().fill(active ? blue:accent.opacity(0.65)).frame(width:j==4-i ? 13:21,height:1+CGFloat(i)*0.5)
+                    }
+                }
+                Text(["紧凑","舒展","大字"][i]).font(.system(size:14))
+            }.frame(maxWidth:.infinity,minHeight:46)
+                .foregroundStyle(active ? blue:Color.secondary)
+                .background(active ? Color.blue.opacity(0.08):Color.clear,in:Capsule()).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private var fineTuning:some View {
+        VStack(spacing:10) {
+            HStack(spacing:10) {
+                ForEach(0..<3,id:\.self){i in layoutChoice(i)}
             }
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:4),spacing:10){
+                ForEach(0..<8,id:\.self){i in
+                    Button { fine=i } label:{
+                        Text(["字号","字重","行距","段距","字距","边距","缩进","页底"][i])
+                            .font(.system(size:14)).frame(maxWidth:.infinity,minHeight:44)
+                            .foregroundStyle(fine==i ? Color.blue:Color.primary)
+                            .background(fine==i ? Color.blue.opacity(0.09):Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:14))
+                    }.buttonStyle(.plain).accessibilityAddTraits(fine==i ? .isSelected:[])
+                }
+            }.padding(.top,8)
+            switch fine {
+            case 0:row("字号",$style.size,12...56,1)
+            case 1:row("字重",Binding(get:{style.weight ?? 0},set:{style.weight=$0}),0...5,1)
+            case 2:row("行距",$style.spacing,2...18,1)
+            case 3:row("段距",Binding(get:{style.paragraphGap ?? 13},set:{style.paragraphGap=$0}),0...36,1)
+            case 4:row("字距",$style.kern,0...4,0.5)
+            case 5:row("边距",$style.margin,14...42,2)
+            case 6:row("缩进",Binding(get:{style.indent ?? 2},set:{style.indent=$0}),0...4,0.5)
+            default:row("页底",Binding(get:{style.footer ?? 36},set:{style.footer=$0}),24...98,2)
+            }
+            resetButton
         }
     }
     func row(_ title:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ step:Double)->some View {
-        HStack(spacing:5) {
-            VStack(alignment:.leading,spacing:4) {
-                Text(title).font(.system(size:15,weight:.medium))
-                Text(value.wrappedValue.formatted()).font(.system(size:13).monospacedDigit()).foregroundStyle(accent)
-            }.frame(width:44,alignment:.leading)
+        let isSize=title=="字号"
+        let diameter:CGFloat=isSize ? 32:22
+        return HStack(spacing:5) {
+            if !isSize {
+                HStack(spacing:7) {
+                    Text(title)
+                    Text(value.wrappedValue.formatted()).font(.system(size:13).monospacedDigit()).foregroundStyle(.secondary)
+                }.fixedSize().frame(minWidth:62,alignment:.leading)
+            }
             stepButton(title,"minus",value,range,-step)
             GeometryReader { g in
-                let travel=max(1,g.size.width-24)
-                let fraction=(value.wrappedValue-range.lowerBound)/(range.upperBound-range.lowerBound)
+                let travel=max(1,g.size.width-diameter)
+                let fraction=max(0,min(1,(value.wrappedValue-range.lowerBound)/(range.upperBound-range.lowerBound)))
                 ZStack(alignment:.leading) {
-                    Capsule().fill(.secondary.opacity(0.16)).frame(height:5)
-                    Capsule().fill(accent).frame(width:12+travel*fraction,height:5)
-                    Circle().fill(.white).frame(width:24,height:24)
-                        .shadow(color:.black.opacity(0.18),radius:4,y:2)
-                        .overlay(Circle().stroke(accent.opacity(0.15),lineWidth:0.7)).offset(x:travel*fraction)
+                    Capsule().fill(.secondary.opacity(0.15)).frame(height:3)
+                    Capsule().fill(blue).frame(width:diameter/2+travel*fraction,height:3)
+                    Circle().fill(.white).frame(width:diameter,height:diameter)
+                        .shadow(color:.black.opacity(0.16),radius:4,y:1)
+                        .overlay {
+                            if isSize {
+                                Text(value.wrappedValue.formatted()).font(.system(size:13,weight:.medium).monospacedDigit()).foregroundStyle(.black)
+                            }
+                        }.offset(x:travel*fraction)
                 }.frame(height:44).contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance:0).onChanged { event in
-                    let f=max(0,min(1,(event.location.x-12)/travel))
+                    let f=max(0,min(1,(event.location.x-diameter/2)/travel))
                     let next=range.lowerBound+(Double(f)*(range.upperBound-range.lowerBound)/step).rounded()*step
                     if value.wrappedValue != next { value.wrappedValue=next }
                 })
@@ -779,13 +1286,89 @@ struct ReadingOptions:View {
                     value.wrappedValue=min(range.upperBound,max(range.lowerBound,value.wrappedValue+(direction == .increment ? step:-step)))
                 }
             stepButton(title,"plus",value,range,step)
-        }.frame(minHeight:60)
+        }.frame(minHeight:46)
     }
     func stepButton(_ title:String,_ symbol:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ delta:Double)->some View {
         let next=min(range.upperBound,max(range.lowerBound,value.wrappedValue+delta))
         return Button { value.wrappedValue=next } label:{
-            Image(systemName:symbol).font(.system(size:14,weight:.medium)).frame(width:33,height:33)
-                .crystal(Circle(),press:true).frame(width:44,height:44).contentShape(Rectangle())
+            Group {
+                if title=="字号" {
+                    Text("A").font(.system(size:delta>0 ? 23:15))
+                } else {
+                    Image(systemName:symbol).font(.system(size:14,weight:.medium))
+                }
+            }
+                .frame(width:44,height:44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(next==value.wrappedValue).accessibilityLabel((delta>0 ? "增大":"减小")+title)
+    }
+}
+
+extension Typesetter {
+    // Core Text / NSString locations are UTF-16 offsets, independent of font or page.
+    func character(_ page:Int,point:CGPoint)->Int? {
+        guard ranges.indices.contains(page) else{return nil}
+        let f=frame(page),box=rect.boundingBox
+        let lines=CTFrameGetLines(f) as! [CTLine]
+        var origins=[CGPoint](repeating:.zero,count:lines.count)
+        guard !origins.isEmpty else{return nil}
+        CTFrameGetLineOrigins(f,CFRange(location:0,length:0),&origins)
+        let vertical=frameOptions != nil
+        let d=vertical ? point.x:box.height-point.y
+        func delta(_ k:Int)->CGFloat { abs(d-(vertical ? origins[k].x:origins[k].y)) }
+        guard let k=lines.indices.min(by:{delta($0)<delta($1)}),delta(k)<48 else{return nil}
+        let line=lines[k],span=CTLineGetStringRange(line)
+        let x = vertical ? point.y-(box.height-origins[k].y):point.x-origins[k].x
+        let hit=CTLineGetStringIndexForPosition(line,CGPoint(x:x,y:0))
+        guard hit != kCFNotFound,hit>=start else{return nil}
+        return min(hit,span.location+span.length-1)
+    }
+    func fragments(_ page:Int,_ range:NSRange)->[CGRect] {
+        let f=frame(page)
+        let lines=CTFrameGetLines(f) as! [CTLine]
+        return lines.indices.compactMap { k in
+            let line=lines[k],span=CTLineGetStringRange(line)
+            let intersection=NSIntersectionRange(range,NSRange(location:span.location,length:span.length))
+            guard intersection.length>0 else{return nil}
+            var p=CGPoint.zero,asc:CGFloat=0,desc:CGFloat=0
+            CTFrameGetLineOrigins(f,CFRange(location:k,length:1),&p)
+            _=CTLineGetTypographicBounds(line,&asc,&desc,nil)
+            let l=CTLineGetOffsetForStringIndex(line,intersection.location,nil)
+            let r=CTLineGetOffsetForStringIndex(line,NSMaxRange(intersection),nil)
+            if frameOptions != nil {
+                return CGRect(x:p.x-(asc+desc)/2,y:p.y-max(l,r),width:asc+desc,height:abs(r-l))
+            }
+            return CGRect(x:p.x+min(l,r),y:p.y-desc,width:abs(r-l),height:asc+desc)
+        }
+    }
+    func drawInk(_ page:Int,_ cg:CGContext) {
+        let vertical=frameOptions != nil
+        for note in ink where note.kind != 1 {
+            guard let color=note.tint.cgColor else{continue}
+            cg.saveGState()
+            defer{cg.restoreGState()}
+            cg.setStrokeColor(color);cg.setFillColor(color);cg.setLineWidth(1.25)
+            for b in fragments(page,note.range) {
+                let length=vertical ? b.height:b.width
+                func point(_ t:CGFloat,_ dy:CGFloat)->CGPoint {
+                    vertical ? CGPoint(x:b.maxX+1-dy,y:b.maxY-t):CGPoint(x:b.minX+t,y:b.minY-1+dy)
+                }
+                switch note.kind {
+                case 2:
+                    let step=max(6,vertical ? b.width:b.height)
+                    let count=max(1,Int((length/step).rounded()))
+                    for j in 0..<count {
+                        let p=point((CGFloat(j)+0.5)*length/CGFloat(count),0)
+                        cg.fillEllipse(in:CGRect(x:p.x-1.35,y:p.y-1.35,width:2.7,height:2.7))
+                    }
+                case 3:
+                    cg.move(to:point(0,0))
+                    for t in stride(from:CGFloat(1),through:length,by:1){cg.addLine(to:point(t,sin(t*0.82)*1.45))}
+                    cg.strokePath()
+                case 5: cg.move(to:point(0,0));cg.addLine(to:point(length,0));cg.strokePath()
+                case 4: cg.fill(CGRect(x:b.minX-1,y:b.minY,width:2,height:b.height))
+                default: cg.setAlpha(0.26);cg.fill(b)
+                }
+            }
+        }
     }
 }

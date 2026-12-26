@@ -117,7 +117,7 @@ console.log('Testing packaged assets in',out);
    assert(await p.evaluate(()=>ready&&paper.clientWidth<=760&&pageAt(current.offset)===page))
  }
  await p.evaluate(()=>{window.spoken=[];ReaderHost.speech=(value,rate,id)=>spoken.push([value,rate,id])});
- await p.touchscreen.tap(182,338);await tap('listen');await tap('speed:1.25');
+ await p.touchscreen.tap(182,338);await tap('listen');await tap('audioOptions');await tap('speed:1.25');
  assert(await p.evaluate(()=>spoken[0][0].length>0&&spoken.at(-1)[1]===1.25));
  await p.evaluate(()=>speechEnded(spoken.at(-1)[2],true));await tap('speak');await tap('dismiss');
  assert(await p.evaluate(()=>!speaking&&spoken.length===5&&spoken.at(-1)[0]===''));
@@ -134,23 +134,93 @@ console.log('Testing packaged assets in',out);
  await wait(375);await p.touchscreen.tap(182,338);await snap('menu');await tap("toc");await snap('toc');await tap("toc:1");await snap("marks");await tap('dismiss');
  assert(await p.evaluate(()=>menu.hidden));await p.touchscreen.tap(182,338); await tap("night");assert.equal(await p.evaluate(()=>pref.theme),4);await tap("night");
  await tap("settings");await snap("type");
- await tap("nudge:weight:1");assert.equal(await p.evaluate(()=>pref.weight),1);
+ async function sweep(selector,from,to){
+  const r=await p.locator(selector).boundingBox();
+  for(let i=0;i<=10;i++){
+   const x=r.x+r.width*(from+(to-from)*i/10);
+   await phone.send('Input.dispatchTouchEvent',{type:i?'touchMove':'touchStart',touchPoints:[{x,y:r.y+r.height/2}]});
+   await wait(23);
+  }
+  await phone.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await wait(290);
+ }
+ await sweep('[data-opt="size"]',.16,.42);
+ assert(await p.evaluate(()=>optionTab===0&&pref.size>23),'size drag');
+ await p.locator('[data-opt="size"]').fill("19");
+ await sweep('.fontRow',.78,.25);assert.equal(await p.evaluate(()=>optionTab),2);
+ await tap('panel:0');await tap('chooseTurn');
+ assert.equal(await p.evaluate(()=>optionTab),1);
+ await sweep('.turnStrip',.83,.17);
+ assert(await p.evaluate(()=>optionTab===1&&pref.turnStyle==='cover'),'choose cover by sliding');
+ await sweep('.turnStrip',.17,.83);
+ assert(await p.evaluate(()=>pref.turnStyle==='smooth'),'swipe back to smooth');
+ await sweep('.prefsNav',.5,.72);
+ assert.equal(await p.evaluate(()=>optionTab),2);
+ const grayInput=p.locator('.paperControl [data-opt="gray"]');
+ const oldGray=await p.evaluate(()=>pref.gray);
+ await grayInput.fill('41');
+ await tap('nudge:gray:1');
+ assert.equal(await p.locator('[data-field="gray"] output').innerText(),'42');
+ await tap('nudge:gray:-1');
+ assert(await p.evaluate(()=>pref.gray===41&&getComputedStyle(reader).color==='rgb(41, 41, 41)'));
+ for(const value of [0,128]){
+  await grayInput.fill(String(value));await tap('nudge:gray:'+(value===0?-1:1));
+  assert(await p.evaluate(v=>{
+   const thumb=sheet.querySelector('[data-field="gray"] output');
+   return +thumb.textContent===v&&thumb.scrollWidth<=thumb.clientWidth+1&&pref.gray===v&&getComputedStyle(reader).color==='rgb('+[v,v,v].join(', ')+')';
+  },value));
+ }
+ await grayInput.fill(String(oldGray));
+ await sweep('[data-opt="gray"]',.3,.8);
+ assert(await p.evaluate(()=>optionTab===2&&pref.gray>90));
+ await grayInput.fill(String(oldGray));
+ await sweep('.prefsNav',.7,.27);
+ assert.equal(await p.evaluate(()=>optionTab),0);
+ assert.deepStrictEqual(await p.locator('.prefsNav.strip button').evaluateAll(els=>els.map(el=>el.dataset.a)),
+  ['toc','panel:0','panel:2','prefPage:fine']);
+ const beforeToc=await p.evaluate(()=>current.offset);
+ await p.locator('.prefsNav .tocKey').tap();
+ assert(await p.evaluate(()=>dialog==='toc'&&!sheet.classList.contains('readerPrefs')));
+ await tap('dismiss');
+ assert(await p.evaluate(offset=>menu.hidden&&current.offset===offset,beforeToc));
+ await p.touchscreen.tap(182,338);await tap('settings');
+ console.log('PASS gesture isolation, sliders, modes, tab swipes and direct contents');
+ await tap("prefPage:fine");
+ await tap("fine:weight");await tap("nudge:weight:1");assert.equal(await p.evaluate(()=>pref.weight),1);
  await p.locator('[data-opt="weight"]').fill("5");
  assert(await p.evaluate(()=>parseFloat(getComputedStyle(pages.querySelector('p')).webkitTextStrokeWidth)>0&&JSON.parse(localStorage.library).prefs.weight===5));
- await p.locator('[data-opt="weight"]').fill("0");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
+ await p.locator('[data-opt="weight"]').fill("0");await tap("fine:size");await tap("nudge:size:1");assert.equal(await p.evaluate(()=>pref.size),20);
  await p.locator('[data-opt="size"]').fill("27");assert.equal(await p.evaluate(()=>pref.size),27);await p.locator('[data-opt="size"]').fill("19");await wait(250);
  const oldLeading=await p.evaluate(()=>getComputedStyle(pages).lineHeight);
- await tap('nudge:paragraphGap:1');await wait(120);
- assert.equal(await p.evaluate(()=>getComputedStyle(pages.querySelector('p')).marginBottom),'11px');
+ await tap("fine:paragraphGap");await tap('nudge:paragraphGap:1');await wait(120);
+ assert.equal(await p.evaluate(()=>getComputedStyle(pages.querySelector('p')).marginBottom),'10px');
  await p.locator('[data-opt="paragraphGap"]').fill('28');await wait(180);
  assert(await p.evaluate(line=>getComputedStyle(pages.querySelector('p')).marginBottom==='28px'&&getComputedStyle(pages).lineHeight===line&&JSON.parse(localStorage.library).prefs.paragraphGap===28,oldLeading));
  await p.locator('[data-opt="paragraphGap"]').fill('0');await wait(200);
- await tap("panel:1");await snap("turn"); const rightEdge=async()=>p.locator('.readerPrefs [data-switch]').evaluateAll(items=>items.map(el=>[el.getBoundingClientRect().right,el.getBoundingClientRect().width]));
- const xy=await rightEdge();assert.equal(xy.length,2);assert.deepEqual(xy[0],xy[1]);await tap("effect:vertical");await p.locator("#bothNext").check();await p.locator("#volume").check();
+ await tap("prefPage");await tap('panel:0');await tap('chooseTurn');await snap("turn"); const rightEdge=async()=>p.locator('.readerPrefs [data-switch]').evaluateAll(items=>items.map(el=>[el.getBoundingClientRect().right,el.getBoundingClientRect().width]));
+ await sweep("#bothNext",.1,.9);
+ assert(await p.evaluate(()=>pref.bothNext&&optionTab===1));
+ await sweep("#bothNext",.9,.1);
+ assert(await p.evaluate(()=>!pref.bothNext&&optionTab===1));
+ await p.evaluate(()=>readerInsets(9,24,11,26));await wait(250);
+ assert(await p.evaluate(()=>{
+   const paper=sheet.getBoundingClientRect(),nav=sheet.querySelector('.prefsNav').getBoundingClientRect();
+   return paper.left===0&&paper.right===innerWidth&&paper.bottom===innerHeight&&nav.bottom<=innerHeight-26&&nav.left>=9&&nav.right<=innerWidth-11;
+ }));
+ await p.evaluate(()=>readerInsets(0,0,0,0));await wait(250);
+ const xy=await rightEdge();assert.equal(xy.length,2);assert.deepEqual(xy[0],xy[1]);await sweep(".turnStrip",.85,.18);await tap("effect:vertical");await p.locator("#bothNext").check();await p.locator("#volume").check();
  await tap("panel:2");await snap("display");
- const displayEdges=await rightEdge();
- assert.equal(displayEdges.length,6);assert(displayEdges.every(e=>e[0]===xy[0][0]&&e[1]===xy[0][1]));
- assert(await p.evaluate(()=>getComputedStyle(app).display==='none'&&getComputedStyle(dock).display==='none'&&getComputedStyle(menu).display==='none'&&getComputedStyle(sheet).backdropFilter==='none'&&$('wallError').hidden));
+  await tap('prefPage:pageInfo');
+ await tap('pageInfo:0:1');await tap('pageInfo:3:2');
+ assert(await p.evaluate(()=>pref.pageInfo==='122222'&&readerHead.textContent.includes(list[index].title)&&folio.textContent.includes(' / ')&&folio.textContent.includes('%')));
+ await tap('pageInfo:1:0');
+ assert(await p.evaluate(()=>folio.textContent.includes('共 ')&&!folio.textContent.includes(' / ')));
+ await tap('pageInfo:1:2');await tap('pageInfo:0:3');await tap('pageInfo:3:0');
+ assert(await p.evaluate(()=>pref.pageInfo==='322022'&&!reader.classList.contains('withHead')));
+ await tap('prefPage');
+ await tap("prefPage:screen");const displayEdges=await rightEdge();
+ assert.equal(displayEdges.length,5);assert(displayEdges.every(e=>e[0]===xy[0][0]&&e[1]===xy[0][1]));
+ assert(await p.evaluate(()=>getComputedStyle(app).display==='none'&&getComputedStyle(dock).display==='none'&&getComputedStyle(menu).display==='none'&&getComputedStyle(sheet).backdropFilter==='none'&&!document.querySelector('#wallError:not([hidden])')));
  assert(await p.locator('#extendCutout').isEnabled());
  const position=await p.evaluate(()=>current.offset);
  await p.evaluate(()=>{window.barEvents=[];ReaderHost.controls=(keys,hide,expand)=>barEvents.push([hide,expand])});
@@ -159,7 +229,7 @@ console.log('Testing packaged assets in',out);
  assert(await p.locator('#extendCutout').isEnabled());
  assert(await p.locator('#extendCutout').isChecked());
  await p.evaluate(()=>readerInsets(0,34,0,26));await wait(230);
- assert(await p.evaluate(()=>folio.getBoundingClientRect().bottom<=innerHeight-26&&reader.getBoundingClientRect().bottom===innerHeight&&sheet.getBoundingClientRect().bottom<=innerHeight-26));
+ assert(await p.evaluate(()=>folio.getBoundingClientRect().bottom<=innerHeight-26&&reader.getBoundingClientRect().bottom===innerHeight&&sheet.getBoundingClientRect().bottom===innerHeight&&sheet.querySelector(".prefReset").getBoundingClientRect().bottom<=innerHeight-26));
  assert(await p.evaluate(()=>reader.getBoundingClientRect().top===0&&paper.getBoundingClientRect().top>=34));
  await p.locator('#extendCutout').uncheck();await p.evaluate(()=>readerInsets(0,0,0,0));
  await p.locator('#extendCutout').check();await wait(220);
@@ -233,19 +303,19 @@ console.log('Testing packaged assets in',out);
  });
  assert.deepStrictEqual(writes,[0,1]);
  assert.equal(await p.evaluate(()=>page),oldPage);
- await p.touchscreen.tap(181,330);await tap("settings");await tap("panel:1");await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
- await tap("panel:2");await p.locator('#hideStatus').uncheck();
+ await p.touchscreen.tap(181,330);await tap("settings");await tap('panel:0');await tap('chooseTurn');await sweep(".turnStrip",.18,.85);await tap("effect:smooth");await p.locator("#bothNext").uncheck();await p.locator("#volume").uncheck();
+ await tap("panel:2");await tap("prefPage:screen");await p.locator('#hideStatus').uncheck();
  assert.deepStrictEqual(await p.evaluate(()=>barEvents.at(-1)),[false,true]);
- const swatches=p.locator('.papers button');
+ await tap("prefPage");const swatches=p.locator('.papers button');
  assert.deepStrictEqual(await swatches.evaluateAll(items=>items.map(b=>b.getAttribute('aria-label'))),['明亮','书纸','雾灰','浅青','夜间']);
  for(const i of [1,2,3,4,0]){
   await tap('theme:'+i);
   assert.equal(await swatches.nth(i).getAttribute('aria-pressed'),'true');
   assert(await p.evaluate(()=>reader.style.backgroundImage==='none'));
  }
- await tap("wall");await wait(300);
+ await tap("prefPage:image");await tap("wall");await wait(300);
  assert(await p.evaluate(()=>pref.wall&&reader.style.backgroundImage.includes('paper')));await snap('wall');
- await tap("wallToggle");await tap("panel:0");await tap("fonts");await snap("fonts");await tap("font:0");await wait(480);
+ await tap("prefPage:image");await tap("wallToggle");await tap("panel:0");await tap("fonts");await snap("fonts");await tap("font:0");await wait(480);
  assert(await p.evaluate(()=>pref.font===0&&fonts.length===1&&fonts[0][1]==="system-ui"));
  await p.touchscreen.tap(185,335);await tap("toc");await p.locator('#sheet [data-a="jump:1"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),1);
  await p.touchscreen.tap(190,330);await tap("toc");await tap("toc:1");await p.locator('[data-a^="jump:0:"]').tap();await wait(450);assert.equal(await p.evaluate(()=>index),0);
@@ -321,6 +391,28 @@ console.log('Testing packaged assets in',out);
  assert((await p.locator('#toast').innerText()).includes('导入 1 本 · 重复 1 本 · 失败 1 项'));
  await tap('add');await tap('folder');await p.waitForFunction(()=>!importing);
  assert.equal(await p.evaluate(()=>db.books.length),initialCount+1);console.log('PASS batch import, duplicate, broken file');
+ await p.setViewportSize({width:320,height:620});await wait(360);
+ const results=[];
+ for (const method of ['smooth','vertical']){
+ const data=await p.evaluate(async method=>{
+  const str='甲乙丙丁戊。夏日行舟。ABCDEFGHIJKLMNOPQRSTUVWXYZ'+'中'.repeat(42);
+  const b=await addLocal({name:method+'边界.txt',chapters:[{title:'测试',text:(str+'\n').repeat(6)}]});
+  if(current)exitBook();Object.assign(pref,{...defaults,turnStyle:method,indent:4,edge:40,spacing:10,track:4,size:56,weight:5});await openBook(b);appearance();await flow(0);
+  const w=paper.clientWidth, box=pages.getBoundingClientRect(), errs=[];
+  for(const obj of nodes){
+    if(obj.node.parentElement.tagName!=='P')continue;
+    const r=document.createRange();
+    for(let i=0;i<obj.node.length;i++){
+      r.setStart(obj.node,i);r.setEnd(obj.node,i+1);let g=r.getBoundingClientRect();
+      const x=g.left-box.left-(stream?0:Math.round((g.left-box.left+g.width/2-w/2)/stride)*stride);
+      if(g.width>0&&(x<-.7||x+g.width>w+.7))errs.push([obj.node.textContent[i],x,g.width]);
+    }
+  }
+  return [w,nodes.length,errs.length,errs.slice(0,3)]
+ },method);
+ console.log(method,data);results.push(data)
+ }
+ assert(results.every(([w,n,bad])=>w===240&&n>0&&!bad),'paragraph edges at maximum indent');
  assert.equal(errors.length,0);console.log("PASS local migration and fixed page restore");
  }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -22,6 +22,9 @@ struct Book: Codable, Identifiable, Equatable {
     var art: Int
     var edition:String?
     var dataID:String { edition ?? id }
+    var annotations:[ReadingInk]?
+    var peakRead:Double?
+    var paperPages:Int?
     var marks:[PageMark]?
     var sourceFolder:String?
     var fileHash:String?
@@ -198,6 +201,7 @@ enum Disk {
         if offset>=0 && offset<Int.max {
             UserDefaults.standard.set([chapter,offset],forKey:"anchor."+book.dataID)
         }
+        copy.peakRead=max(copy.peakRead ?? 0,copy.progress ?? 0,progress)
         copy.chapter = chapter; copy.offset = offset; copy.progress = progress
         // Coalesce flips instead of encoding every imported rule on the page-turn path.
         recording=true
@@ -210,6 +214,7 @@ enum Disk {
         }
     }
     func store(_ book:Book,_ chapters:[Chapter]) throws {
+        var book=book;book.paperPages=Book.paperEstimate(chapters,fixed:book.fixed==true)
         try Disk.save(chapters,book.dataID)
         state.books.insert(book,at:0)
         open(book)
@@ -364,7 +369,8 @@ extension Library {
                     let (book,chapters)=try LocalFile.readBook(url,bytes:bytes,digest:digest)
                     do {try Disk.save(chapters,book.dataID)}
                     catch {Disk.discard(book);throw error}
-                    return book
+                    var imported=book;imported.paperPages=Book.paperEstimate(chapters,fixed:book.fixed==true)
+                    return imported
                 }.value
                 guard var book=result else {duplicates+=1;continue}
                 book.sourceFolder=folder.lastPathComponent
@@ -376,5 +382,30 @@ extension Library {
             }catch { failed+=1 }
         }
         message=scan.0.isEmpty && failed==0 ? "没有找到支持的书籍文件" : "已导入 \(added) 本，跳过重复 \(duplicates) 本，失败 \(failed) 项。"
+    }
+}
+
+struct ReadingInk:Identifiable,Codable,Equatable {
+    var id=UUID()
+    var edition:String
+    var chapter:Int
+    var title:String
+    var start:Int
+    var quote:String
+    var memo=""
+    var kind=0
+    var color=0
+    static let labels=["高亮","加粗","着重号","波浪线","竖线","横线"]
+    static let palette:[Int]=[0xd99121,0x289779,0x447cde,0xcd5273,0x9461ce]
+    var tint:Color {Color(hex:Self.palette.indices.contains(color) ? Self.palette[color]:Self.palette[0])}
+    var range:NSRange {NSRange(location:start,length:quote.utf16.count)}
+}
+extension Book {
+    var editionInk:[ReadingInk] {(annotations ?? []).filter{$0.edition==dataID}}
+    var readMM:Double {Double(paperPages ?? 0)*max(0,min(1,max(progress ?? 0,peakRead ?? 0)))*0.05}
+    static func paperEstimate(_ chapters:[Chapter],fixed:Bool)->Int {
+        if fixed {return chapters.count}
+        let count=chapters.reduce(0){ $0+($1.length.map{$0/3} ?? $1.text.utf16.count) }
+        return (count+599)/600
     }
 }
